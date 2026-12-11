@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 POLICY = Path(__file__).with_name('windows-runtimes.lock.json')
 TARGETS = {'windows/amd64': ('CLANG64', 'clang64'), 'windows/arm64': ('CLANGARM64', 'clangarm64')}
 LLVM_TOOLS = ('clang', 'clang-libs', 'libc++-runtime', 'lld', 'llvm', 'llvm-libs', 'llvm-tools')
+SIGNATURE_CONFIG = '[options]\nSigLevel = Required TrustedOnly\nLocalFileSigLevel = Required TrustedOnly\n'
 
 
 def package_plan(target, policy):
@@ -31,8 +32,6 @@ def install(target, policy):
     if not pacman_path:
         raise ValueError('MSYS2 pacman.exe is missing from PATH')
     pacman = Path(pacman_path).resolve()
-    # Native Python must not resolve bash through System32's WSL launcher.
-    bash = pacman.with_name('bash.exe')
     curl = pacman.with_name('curl.exe')
 
     def installed():
@@ -50,11 +49,13 @@ def install(target, policy):
                 subprocess.run([curl, '--fail', '--silent', '--show-error', '--location', '--retry', '3',
                                 '--proto', '=https', '--proto-redir', '=https', '--output', archive + suffix,
                                 url + suffix], cwd=tmp, check=True)
-            subprocess.run([bash, '/usr/bin/pacman-key', '--verify', archive + '.sig', archive],
-                           cwd=tmp, check=True)
             archives.append('./' + archive)
         if archives:
-            subprocess.run([pacman, '-U', '--noconfirm', *archives], cwd=tmp, check=True)
+            # Use the runner's MSYS2 keyring; require signatures for local archives too.
+            config = 'pacman-signatures.conf'
+            (Path(tmp) / config).write_text(SIGNATURE_CONFIG, encoding='ascii', newline='\n')
+            subprocess.run([pacman, '--config', './' + config, '-U', '--noconfirm', *archives],
+                           cwd=tmp, check=True)
 
     current = installed()
     for package, version in packages.items():
