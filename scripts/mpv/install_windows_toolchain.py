@@ -1,0 +1,61 @@
+"""Install the signed MSYS2 packages matching the Windows runtime source lock."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+POLICY = Path(__file__).with_name('windows-runtimes.lock.json')
+TARGETS = {'windows/amd64': ('CLANG64', 'clang64'), 'windows/arm64': ('CLANGARM64', 'clangarm64')}
+LLVM_TOOLS = ('clang', 'clang-libs', 'libc++-runtime', 'lld', 'llvm', 'llvm-libs', 'llvm-tools')
+
+
+def package_plan(target, policy):
+    msystem, repository = TARGETS[target]
+    arch = target.split('/')[1]
+    prefix = policy['architectures'][arch]['packagePrefix']
+    versions = dict(policy['packageVersions'])
+    for tool in LLVM_TOOLS:
+        versions[tool] = versions['compiler-rt']
+    return msystem, repository, {prefix + name: version for name, version in versions.items()}
+
+
+def install(target, policy):
+    msystem, repository, packages = package_plan(target, policy)
+    if os.environ.get('MSYSTEM') != msystem:
+        raise ValueError(f'{target} requires an MSYS2 {msystem} shell')
+
+    def installed():
+        output = subprocess.check_output(['pacman', '-Q'], text=True)
+        return dict(line.split() for line in output.splitlines())
+
+    current = installed()
+    missing = {pkg: version for pkg, version in packages.items() if current.get(pkg) != version}
+    with TemporaryDirectory(prefix='mpv-windows-toolchain-') as tmp:
+        archives = []
+        for package, version in missing.items():
+            archive = f'{package}-{version}-any.pkg.tar.zst'
+            url = f'https://repo.msys2.org/mingw/{repository}/{archive}'
+            for suffix in ('', '.sig'):
+                subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
+                                '--proto', '=https', '--proto-redir', '=https', '--output', archive + suffix,
+                                url + suffix], cwd=tmp, check=True)
+            subprocess.run(['bash', '/usr/bin/pacman-key', '--verify', archive + '.sig', archive],
+                           cwd=tmp, check=True)
+            archives.append('./' + archive)
+        if archives:
+            subprocess.run(['pacman', '-U', '--noconfirm', *archives], cwd=tmp, check=True)
+
+    current = installed()
+    for package, version in packages.items():
+        if current.get(package) != version:
+            raise ValueError(f'Expected {package} {version}, found {current.get(package)!r}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--target', required=True, choices=tuple(TARGETS))
+    args = parser.parse_args()
+    install(args.target, json.loads(POLICY.read_text(encoding='utf-8')))

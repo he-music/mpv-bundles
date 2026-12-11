@@ -159,6 +159,7 @@ python scripts/mpv/smoke.py \
 Windows 运行库由 `windows-runtimes.lock.json` 固定实际 DLL、包版本和许可证摘要，保存最终
 LLD map 及实际链接 archive／object 的摘要和包归属。包内提供 libiconv 完整源码、完整
 MinGW 源树和匹配的 MSYS2 配方与补丁；保守覆盖可能使用的 LGPL headers/runtime。
+CI 安装与该锁配套的 MSYS2 Clang 工具和运行库，并校验官方软件包签名；不会用滚动更新后的版本跳过溯源检查。
 材料或输入校验不完整会阻止生成发行清单。配方修改必须提升修订号，保持已发布资源不可变。
 
 第三方代码的具体许可及重新分发材料见 [LICENSES.md](LICENSES.md)。

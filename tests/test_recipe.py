@@ -7,11 +7,25 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/mpv'))
 import build
+import install_windows_toolchain
 import prepare
 import smoke
 
 
 class RecipeTests(unittest.TestCase):
+    def test_windows_toolchain_matches_runtime_source_lock(self):
+        policy = json.loads(install_windows_toolchain.POLICY.read_text())
+        for arch, msystem, triplet in [('amd64', 'CLANG64', 'x86_64'), ('arm64', 'CLANGARM64', 'aarch64')]:
+            with self.subTest(arch=arch):
+                shell, repository, packages = install_windows_toolchain.package_plan(f'windows/{arch}', policy)
+                self.assertEqual((shell, repository), (msystem, msystem.lower()))
+                prefix = f'mingw-w64-clang-{triplet}-'
+                self.assertTrue(all(pkg.startswith(prefix) for pkg in packages))
+                for pkg, version in policy['packageVersions'].items():
+                    self.assertEqual(packages[prefix + pkg], version)
+                for tool in ('clang', 'llvm', 'lld', 'libc++-runtime'):
+                    self.assertEqual(packages[prefix + tool], packages[prefix + 'compiler-rt'])
+
     def test_pinned_versions_targets_and_https_digests(self):
         lock = json.loads((ROOT / 'scripts/mpv/sources.lock.json').read_text())
         ffmpeg = lock['sources']['ffmpeg']
