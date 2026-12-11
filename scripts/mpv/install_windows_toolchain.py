@@ -12,7 +12,6 @@ POLICY = Path(__file__).with_name('windows-runtimes.lock.json')
 TARGETS = {'windows/amd64': ('CLANG64', 'clang64'), 'windows/arm64': ('CLANGARM64', 'clangarm64')}
 LLVM_TOOLS = ('clang', 'clang-libs', 'lld', 'llvm', 'llvm-libs', 'llvm-tools')
 SIGNATURE_CONFIG = '[options]\nSigLevel = Required TrustedOnly\nLocalFileSigLevel = Required TrustedOnly\n'
-ALLOW_CONFLICT_REMOVAL = ('--ask', '4')  # ALPM_QUESTION_CONFLICT_PKG
 
 
 def package_plan(target, policy):
@@ -58,8 +57,7 @@ def install(target, policy):
             config = 'pacman-signatures.conf'
             (Path(tmp) / config).write_text(SIGNATURE_CONFIG, encoding='ascii', newline='\n')
             # Locked libc++ provides cc-libs itself, before the runtime became a separate package.
-            replace = ALLOW_CONFLICT_REMOVAL if split_runtime in current else ()
-            subprocess.run([pacman, '--config', './' + config, '-U', '--noconfirm', *replace, *archives],
+            subprocess.run([pacman, '--config', './' + config, '-U', '--noconfirm', *archives],
                            cwd=tmp, check=True)
 
     updated = installed()
