@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -26,9 +27,16 @@ def install(target, policy):
     msystem, repository, packages = package_plan(target, policy)
     if os.environ.get('MSYSTEM') != msystem:
         raise ValueError(f'{target} requires an MSYS2 {msystem} shell')
+    pacman_path = shutil.which('pacman.exe')
+    if not pacman_path:
+        raise ValueError('MSYS2 pacman.exe is missing from PATH')
+    pacman = Path(pacman_path).resolve()
+    # Native Python must not resolve bash through System32's WSL launcher.
+    bash = pacman.with_name('bash.exe')
+    curl = pacman.with_name('curl.exe')
 
     def installed():
-        output = subprocess.check_output(['pacman', '-Q'], text=True)
+        output = subprocess.check_output([pacman, '-Q'], text=True)
         return dict(line.split() for line in output.splitlines())
 
     current = installed()
@@ -39,14 +47,14 @@ def install(target, policy):
             archive = f'{package}-{version}-any.pkg.tar.zst'
             url = f'https://repo.msys2.org/mingw/{repository}/{archive}'
             for suffix in ('', '.sig'):
-                subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
+                subprocess.run([curl, '--fail', '--silent', '--show-error', '--location', '--retry', '3',
                                 '--proto', '=https', '--proto-redir', '=https', '--output', archive + suffix,
                                 url + suffix], cwd=tmp, check=True)
-            subprocess.run(['bash', '/usr/bin/pacman-key', '--verify', archive + '.sig', archive],
+            subprocess.run([bash, '/usr/bin/pacman-key', '--verify', archive + '.sig', archive],
                            cwd=tmp, check=True)
             archives.append('./' + archive)
         if archives:
-            subprocess.run(['pacman', '-U', '--noconfirm', *archives], cwd=tmp, check=True)
+            subprocess.run([pacman, '-U', '--noconfirm', *archives], cwd=tmp, check=True)
 
     current = installed()
     for package, version in packages.items():
