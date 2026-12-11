@@ -14,17 +14,73 @@ import smoke
 class RecipeTests(unittest.TestCase):
     def test_pinned_versions_targets_and_https_digests(self):
         lock = json.loads((ROOT / 'scripts/mpv/sources.lock.json').read_text())
-        self.assertEqual((lock['mpvVersion'], lock['clientAPI'], lock['sources']['ffmpeg']['version']), ('0.42.0', '2.6', '8.0.1'))
+        ffmpeg = lock['sources']['ffmpeg']
+        self.assertEqual((lock['mpvVersion'], lock['clientAPI'], ffmpeg['version']), ('0.42.0', '2.6', '9.1'))
+        self.assertEqual(ffmpeg['url'], 'https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz')
+        self.assertEqual(ffmpeg['sha256'], '1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433')
         self.assertEqual(set(prepare.TARGETS), {'darwin/universal', 'windows/amd64', 'windows/arm64', 'linux/amd64', 'linux/arm64'})
         for entry in lock['sources'].values():
             self.assertTrue(entry['url'].startswith('https://'))
             self.assertRegex(entry['sha256'], r'^[0-9a-f]{64}$')
 
-    def test_dst_decoder_and_hard_config_check(self):
-        self.assertIn('dst', build.AUDIO_DECODERS)
-        options = build.ffmpeg_options(Path('/tmp/prefix'), '', '')
-        self.assertIn('--enable-decoder=' + ','.join(build.AUDIO_DECODERS), options)
-        self.assertIn('CONFIG_DST_DECODER 1', (ROOT / 'scripts/mpv/build.py').read_text())
+    def test_ffmpeg_options_by_platform(self):
+        def requested(options, kind):
+            prefix = f'--enable-{kind}='
+            return set(next(option[len(prefix):] for option in options if option.startswith(prefix)).split(','))
+
+        darwin_flags = {'--enable-small', '--enable-lto=thin', '--enable-securetransport', '--enable-libxml2'}
+        for system in ('darwin', 'linux', 'windows'):
+            with self.subTest(system=system):
+                options = build.ffmpeg_options(Path('/tmp/prefix'), '', '', system)
+                self.assertTrue({'--disable-gpl', '--disable-nonfree', '--enable-demuxers'} <= set(options))
+                decoders = requested(options, 'decoder')
+                self.assertTrue({'dst', 'atrac9', 'pcm*', 'adpcm*'} <= decoders)
+                self.assertNotIn('ac4', decoders)
+                self.assertTrue({'equalizer', 'anequalizer', 'alimiter'} <= requested(options, 'filter'))
+                protocols = requested(options, 'protocol')
+                self.assertTrue({'file', 'http', 'tcp', 'udp', 'pipe', 'crypto', 'httpproxy'} <= protocols)
+                self.assertEqual(protocols & {'https', 'tls'}, {'https', 'tls'} if system == 'darwin' else set())
+                self.assertEqual(set(options) & darwin_flags, darwin_flags if system == 'darwin' else set())
+
+    def test_validate_ffmpeg_config_rejects_disabled_dst_and_missing_platform_features(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            (source / 'config.h').write_text('#define CONFIG_GPL 0\n#define CONFIG_NONFREE 0\n')
+            components = source / 'config_components.h'
+            components.write_text('#define CONFIG_DST_DECODER 0\n')
+            with self.assertRaisesRegex(ValueError, r'CONFIG_DST_DECODER=1 \(got 0\).*CONFIG_HLS_DEMUXER=1'):
+                build.validate_ffmpeg_config(source, 'linux')
+            with self.assertRaisesRegex(ValueError, 'CONFIG_HTTPS_PROTOCOL=1.*CONFIG_DASH_DEMUXER=1'):
+                build.validate_ffmpeg_config(source, 'darwin')
+            with self.assertRaisesRegex(ValueError, 'CONFIG_HTTPS_PROTOCOL=0.*CONFIG_DASH_DEMUXER=0'):
+                build.validate_ffmpeg_config(source, 'windows')
+
+    def test_darwin_exports_come_from_public_headers_and_only_apply_to_libmpv_link(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            headers = source / 'include/mpv'
+            headers.mkdir(parents=True)
+            (headers / 'client.h').write_text('MPV_EXPORT const char *mpv_client_name(void);\nvoid mpv_private(void);\n')
+            meson = source / 'meson.build'
+            meson.write_text("libmpv = library('mpv', sources,\n"
+                             "                 link_args: cc.get_supported_link_arguments(['-Wl,-Bsymbolic']),\n"
+                             "                 build_by_default: true)\n")
+            self.assertEqual(build.apply_darwin_mpv_exports(source), ['_mpv_client_name'])
+            self.assertEqual((source / 'libmpv-darwin.exports').read_text(), '_mpv_client_name\n')
+            self.assertIn("link_args: ['-Wl,-dead_strip', '-Xlinker', '-exported_symbols_list',", meson.read_text())
+
+    def test_validate_darwin_mpv_compiler_options_checks_last_optimization_flag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build_dir = Path(directory)
+            commands = build_dir / 'compile_commands.json'
+            prefix = 'clang -flto=thin '
+            for optimization in ('-O3 -Os', '-Os -O3'):
+                commands.write_text(json.dumps([{'command': prefix + optimization, 'file': 'player.c'}]))
+                if optimization.endswith('-Os'):
+                    build.validate_darwin_mpv_compiler_options(build_dir)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'lacks effective -Os'):
+                        build.validate_darwin_mpv_compiler_options(build_dir)
 
     def test_dsf_fmt_layout_is_parseable(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -51,6 +107,8 @@ class RecipeTests(unittest.TestCase):
         for item in ('asset_name:', 'if-no-files-found: error', 'CLANG64', 'CLANGARM64', 'msys2 {0}', 'requirements-build.txt', 'GITHUB_SHA', 'ubuntu:22.04@sha256:', '--repo "${{ github.repository }}"', 'SHA256SUMS'):
             self.assertIn(item, text)
         self.assertNotIn('name: libmpv-${{ matrix.target }}', text)
+        self.assertEqual(text.count('prepare.py --fetch-only --target'), 3)
+        self.assertEqual(text.count('python scripts/validate_dst.py --resources'), 3)
 
 
 if __name__ == '__main__':

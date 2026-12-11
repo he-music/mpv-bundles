@@ -74,8 +74,10 @@ class ReleaseTests(unittest.TestCase):
         directory.mkdir(parents=True)
         library = prepare.LIBRARIES[target.split("/")[0]]
         (directory / library).write_bytes(b"test library")
-        manifest = {"schemaVersion": 1, "mpvVersion": "0.42.0", "ffmpegVersion": "8.0.1",
-                    "clientAPI": "2.6", "recipeSHA256": prepare.recipe_digest(), "target": target,
+        lock = json.loads(prepare.LOCK.read_text())
+        manifest = {"schemaVersion": 1, "mpvVersion": lock["mpvVersion"],
+                    "ffmpegVersion": lock["sources"]["ffmpeg"]["version"], "clientAPI": lock["clientAPI"],
+                    "recipeSHA256": prepare.recipe_digest(), "target": target,
                     "files": prepare.inventory(directory), "details": {"correspondingSourceStatus": "project-fixed-sources-and-windows-runtime-materials" if target.startswith("windows/") else "project-fixed-sources"}}
         (directory / "manifest.json").write_text(json.dumps(manifest))
         return manifest

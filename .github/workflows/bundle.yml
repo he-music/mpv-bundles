@@ -92,7 +92,7 @@ jobs:
           path: |
             build/mpv-cache/*.tar.*
           key: mpv-sources-${{ hashFiles('scripts/mpv/sources.lock.json', 'scripts/mpv/windows-runtimes.lock.json') }}
-      - name: Download locked upstream source snapshot
+      - name: Seed cache from the existing source snapshot
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,6 +107,7 @@ jobs:
           BUNDLE_GITHUB_REPOSITORY: ${{ github.repository }}
           BUNDLE_GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
+          python3 scripts/mpv/prepare.py --fetch-only --target "${{ matrix.target }}"
           docker run --rm \
             -e GITHUB_SHA="$BUNDLE_GITHUB_SHA" \
             -e GITHUB_REPOSITORY="$BUNDLE_GITHUB_REPOSITORY" \
@@ -143,6 +144,7 @@ jobs:
         run: |
           python -m pip install -r requirements-build.txt
           python tests/probe_windows_link.py
+          python scripts/mpv/prepare.py --fetch-only --target "${{ matrix.target }}"
           python scripts/mpv/prepare.py --offline --target "${{ matrix.target }}"
           python scripts/mpv/prepare.py --check --offline --target "${{ matrix.target }}"
           python scripts/validate_dst.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --target "${{ matrix.target }}"
@@ -154,6 +156,7 @@ jobs:
           python3 -m venv build/tools
           source build/tools/bin/activate
           python -m pip install -r requirements-build.txt
+          python scripts/mpv/prepare.py --fetch-only --target darwin/universal
           python scripts/mpv/prepare.py --offline --target darwin/universal
           python scripts/mpv/prepare.py --check --offline --target darwin/universal
           python scripts/validate_dst.py --resources build/mpv-cache/prepared/darwin-universal/mpv --target darwin/universal

@@ -3,7 +3,7 @@
 独立构建、验证和分发面向音乐播放的 libmpv。消费项目下载固定版本的 GitHub Release
 资源即可使用，开发和打包过程不再要求编译 mpv／FFmpeg。
 
-固定版本：mpv **0.42.0**、client API **2.6**、FFmpeg **8.0.1**。
+当前构建配方固定 mpv **0.42.0**、client API **2.6**、上游 FFmpeg **9.1**。
 所有平台使用同一套源码锁和音频构建配方，包括 **DST 解码器**，用于播放 DST 压缩 DFF。
 
 ## 平台
@@ -54,13 +54,14 @@ macOS universal 的两个架构配置与原生验证证据保留在材料包；�
 | FFmpeg 范围 | `--disable-autodetect --disable-gpl --disable-nonfree --disable-programs --disable-doc --disable-debug` | 固定依赖与许可范围，不附带 ffmpeg/ffprobe 程序 |
 | FFmpeg 媒体功能 | `--disable-avdevice --disable-encoders --disable-muxers` | 只做文件／流的音频解码，不提供采集、编码或封装输出 |
 | FFmpeg 加速 | `--disable-hwaccels --disable-videotoolbox --disable-audiotoolbox --disable-x86asm --disable-v4l2-m2m --disable-vaapi --disable-vdpau --disable-vulkan` | 关闭本配方未使用的硬件／视频能力 |
-| 裁剪 | FFmpeg 禁用 debug；Windows/Linux 对产物 `--strip-unneeded`；不使用 UPX | 去掉不需要的调试信息，保留正常动态库装载与签名流程 |
+| macOS 体积优化 | FFmpeg `--enable-small --enable-lto=thin`；mpv `-Os`、ThinLTO，且仅在 libmpv 最终链接时使用 `-dead_strip` 和公开 API 导出列表 | 保持 client API、动态库装载和签名流程；不外推至 Windows/Linux |
+| 裁剪 | FFmpeg 禁用 debug；Windows/Linux 对产物 `--strip-unneeded`；不使用 UPX | 去掉不需要的调试信息 |
 
-FFmpeg 在 `--disable-decoders --disable-demuxers --disable-protocols --disable-filters` 后按下列白名单请求功能；实际生效项及例外见下文。实际完整命令、Meson options、FFmpeg `config.h/config_components.h/config.mak` 及目标工具链信息保存在对应材料包；运行包不携带它们。
+FFmpeg 启用可用的上游 demuxer，但 decoder、协议和滤镜仍有白名单。实际完整命令、Meson options、FFmpeg `config.h/config_components.h/config.mak` 及目标工具链信息保存在对应材料包；运行包不携带它们。
 
 ### 音频容器与常见扩展名
 
-下表表示**配方已启用相应容器和解码器**，不等于所有变种都已逐一用真实文件验收。扩展名只是示例，最终取决于文件内容和编码；音频轨可位于多种容器中。
+下表为常用容器与音频 decoder 示例，不等于所有变种都已逐一用真实文件验收。扩展名只是示例，最终取决于文件内容和编码；音频轨可位于多种容器中。
 
 | 常见文件 | 容器 demuxer | 主要已启用解码器／说明 |
 | --- | --- | --- |
@@ -83,39 +84,16 @@ FFmpeg 在 `--disable-decoders --disable-demuxers --disable-protocols --disable-
 | `.dsf` | `dsf` | 原始 DSD，`dsd_lsbf_planar` 等 DSD decoder |
 | `.dff`（DSDIFF） | **`iff`** | 原始 DSD 与压缩 **DST**；分别使用 DSD decoder 和 **`dst`** |
 
-完整 demuxer 白名单：
-
-```text
-ape, dsf, iff, flac, wav, aiff, mp3, aac, ogg, mov, matroska,
-asf, wv, tta, tak, mpc, mpc8, amr, ac3, eac3, dts
-```
-
-完整 decoder 请求白名单（`pcm*`、`adpcm*` 为 FFmpeg 通配选择）：
-
-```text
-aac, aac_fixed, aac_latm, ac3, alac, als, amrnb, amrwb, ape,
-atrac1, atrac3, atrac3al, atrac3p, atrac3pal, cook, dca, dolby_e,
-dsd_lsbf, dsd_lsbf_planar, dsd_msbf, dsd_msbf_planar, dst, eac3, flac,
-g723_1, g729, gsm, gsm_ms, iac, imc, mace3, mace6, mlp,
-mp1, mp1float, mp2, mp2float, mp3, mp3float, mp3adu, mp3adufloat,
-mp3on4, mp3on4float, mpc7, mpc8, nellymoser, opus, pcm*, adpcm*,
-qcelp, qdm2, qdmc, ralf, real_144, real_288, s302m, shorten, sipr,
-speex, tak, truehd, truespeech, tta, twinvq, vorbis, wavpack,
-wmalossless, wmapro, wmav1, wmav2, wmavoice
-```
-
-当前实际配置的例外：历史请求名 `real_144`、`real_288` 未启用对应的 `ra_144`、`ra_288` decoder（实际配置为 0），因此不将这两项计入本版本已启用能力。其余非通配请求已与实际 `config_components.h` 核对；通配项表示所匹配的 PCM／ADPCM 实现。
-
-有 decoder 不代表对应裸文件 demuxer 已启用。例如 TrueHD／MLP、Shorten、ATRAC、RealAudio 的 decoder 请求不能推导出裸 `.truehd/.mlp/.shn/.oma/.ra` 文件都能打开。未列入容器白名单的 SACD ISO、CAF、HLS/DASH 等不作支持承诺。
+完整 decoder 与滤镜请求见 [`scripts/mpv/build.py`](scripts/mpv/build.py)；decoder 保留原配方有效条目，并纳入参考白名单中适用的上游实现（如 `atrac9`；`pcm*`、`adpcm*` 已覆盖的项不重复列出）。仅启用满足配置依赖和 LGPL 许可范围的组件。能识别容器并不意味着有对应音频 decoder，也不意味着可以播放视频或 SACD ISO。
 
 ### 协议、音频滤镜与使用方设置
 
-- FFmpeg 启用网络支持，但协议仅为 `file,http,tcp,pipe,crypto`。没有启用直接 HTTPS、FTP、UDP 或 HLS/DASH；应用可使用自身受控网关，将已授权上游音频转为本地 HTTP 入口。
-- 音频滤镜请求为 `aresample,aformat,anull,atempo,volume,pan,abuffer,abuffersink`，用于格式转换、重采样、倍速、音量及音频图连接。此配方不附带完整滤镜集合，不承诺 EQ／频谱功能。
+- 通用协议白名单为 `file,http,httpproxy,tcp,udp,data,pipe,async,cache,crypto,subfile,rtp`，启用 HLS demuxer。macOS 另用系统 Secure Transport（保留 FFmpeg 默认证书验证）启用 `https,tls`，以 SDK 的系统 libxml2 启用 DASH。Windows/Linux 本配方未启用 TLS/HTTPS 或 DASH；HLS 仅能使用该平台实际启用的协议，不能据此推断 HTTPS 流可用。
+- 音频滤镜保留格式转换、重采样、倍速、音量等能力，并加入 `equalizer`、`anequalizer`、`alimiter` 等白名单项；不包含完整视频或频谱滤镜集。
 - Lua 5.2 保留 `load-scripts`、`osc`、`ytdl` 等选项的兼容性。HE-Music 初始化使用 `config=no`、`load-scripts=no`、`osc=no`、`ytdl=no`，关闭配置与脚本自动加载。
 - 网络资源入口、播放设备、字幕／歌词界面及权限控制由使用方负责；库的协议白名单不能代替应用权限边界。
 
-### 已验证范围
+### 历史发行验证范围
 
 - 原始 v1 的五目标原生 CI：WAV、DSF、原始 DFF 的加载、进度、暂停、seek、继续、停止，以及 DST 包内原始帧的 decoder 入口，均使用 `ao=null`。v2 库字节与 v1 相同，重组只改变分发范围。
 - 本机 macOS arm64：正式运行库和 HE-Music 包内库通过真实 DST 算术压缩 DFF 的只读控制回归；合成 DST 原始帧不能替代这一分支。
@@ -128,9 +106,8 @@ wmalossless, wmapro, wmav1, wmav2, wmavoice
 Windows 必须使用与目标匹配的 MSYS2 CLANG64／CLANGARM64 原生 Python 和工具链，
 并通过 MSYS2 安装 Ninja。Linux 在工作流指定的 Ubuntu 22.04 镜像内构建。
 
-CI 从本仓库的固定源码快照 `sources-v0.42.0-r2` 预填缓存，再以离线模式编译；快照内的
-11 个核心库归档与源码锁逐一对应，另有 Windows 运行库的 3 个固定源码／配方归档。
-构建重新校验 SHA256，避免各原始下载站的瞬时断连中止整个平台构建。快照不含播放器二进制。
+CI 先从固定源码快照 `sources-v0.42.0-r2` 预填缓存，再用 `--fetch-only` 从源码锁指定的上游补齐缺失归档（该历史快照不含 FFmpeg 9.1）。下载和离线编译都会核对 SHA256；快照不含播放器二进制。
+macOS 默认使用 `xcrun` 选出的 SDK；可设置 `SDKROOT` 明确选择 Xcode macOS SDK，尤其在命令行工具与 Xcode 链接器版本不匹配时。
 
 ```sh
 python3 -m venv build/tools
@@ -175,6 +152,7 @@ python scripts/mpv/smoke.py \
 ## 发布
 
 推送版本标签，或手动启动原生构建工作流并勾选 `create_release`，会在五目标验证和完整中间归档生成后，将其拆为运行包及共享材料包，再创建草稿 Release。
+首次验收新基线应以未使用的产物修订号手动运行，保持 `create_release=false`。五目标通过源码摘要、实际配置、原生 smoke、DST 及依赖／签名检查后，再审查中间归档、运行库和对应源码材料；未执行的目标不能视为通过。
 
 仅调整打包范围时可启动 `Repackage verified libmpv bundles`：提供固定完整来源版本、来源 manifest SHA256 和新的产物修订号。工作流下载并核验所有输入，运行拆分测试并创建八资源草稿；不执行归档中的二进制，也不把重组报告为新的平台编译或运行测试。正式发布前应回读校验全部归档、材料映射和二进制字节。
 

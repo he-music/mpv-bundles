@@ -4,14 +4,35 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import sys
 
 import prepare as p
 
 # FFmpeg names compressed DSDIFF audio decoder dst; keep this explicit regression contract.
-AUDIO_DECODERS = ['aac', 'aac_fixed', 'aac_latm', 'ac3', 'alac', 'als', 'amrnb', 'amrwb', 'ape', 'atrac1', 'atrac3', 'atrac3al', 'atrac3p', 'atrac3pal', 'cook', 'dca', 'dolby_e', 'dsd_lsbf', 'dsd_lsbf_planar', 'dsd_msbf', 'dsd_msbf_planar', 'dst', 'eac3', 'flac', 'g723_1', 'g729', 'gsm', 'gsm_ms', 'iac', 'imc', 'mace3', 'mace6', 'mlp', 'mp1', 'mp1float', 'mp2', 'mp2float', 'mp3', 'mp3float', 'mp3adu', 'mp3adufloat', 'mp3on4', 'mp3on4float', 'mpc7', 'mpc8', 'nellymoser', 'opus', 'pcm*', 'adpcm*', 'qcelp', 'qdm2', 'qdmc', 'ralf', 'real_144', 'real_288', 's302m', 'shorten', 'sipr', 'speex', 'tak', 'truehd', 'truespeech', 'tta', 'twinvq', 'vorbis', 'wavpack', 'wmalossless', 'wmapro', 'wmav1', 'wmav2', 'wmavoice']
-AUDIO_DEMUXERS = 'ape,dsf,iff,flac,wav,aiff,mp3,aac,ogg,mov,matroska,asf,wv,tta,tak,mpc,mpc8,amr,ac3,eac3,dts'
+AUDIO_DECODERS = (
+    'aac,aac_fixed,aac_latm,ac3,adpcm*,alac,als,amrnb,amrwb,ape,atrac1,atrac3,atrac3al,'
+    'atrac3p,atrac3pal,atrac9,cook,dca,dolby_e,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,'
+    'dsd_msbf_planar,dst,eac3,flac,g723_1,g729,gsm,gsm_ms,iac,imc,mace3,mace6,mlp,mp1,'
+    'mp1float,mp2,mp2float,mp3,mp3float,mp3adu,mp3adufloat,mp3on4,mp3on4float,mpc7,mpc8,'
+    'nellymoser,opus,pcm*,qcelp,qdm2,qdmc,ralf,s302m,shorten,sipr,speex,tak,truehd,'
+    'truespeech,tta,twinvq,vorbis,wavpack,wmalossless,wmapro,wmav1,wmav2,wmavoice'
+).split(',')
+# abuffer and abuffersink are built in to libavfilter, not configure components.
+AUDIO_FILTERS = (
+    'acompressor,acontrast,acrusher,adeclick,adeclip,adecorrelate,'
+    'adelay,adenorm,aderivative,adrc,adynamicequalizer,adynamicsmooth,aecho,aemphasis,'
+    'aeval,aexciter,afade,afftdn,afftfilt,aformat,afreqshift,afwtdn,agate,aiir,aintegral,'
+    'alimiter,allpass,anequalizer,anlmdn,anull,apad,aphaser,aphaseshift,apsyclip,apulsator,'
+    'aresample,arnndn,asetrate,asoftclip,asubboost,asubcut,asupercut,asuperpass,asuperstop,'
+    'atempo,atilt,bandpass,bandreject,bass,biquad,channelmap,chorus,compand,'
+    'compensationdelay,crossfeed,crystalizer,dcshift,deesser,dialoguenhance,drmeter,'
+    'dynaudnorm,earwax,ebur128,equalizer,extrastereo,firequalizer,flanger,haas,hdcd,highpass,'
+    'highshelf,loudnorm,lowpass,lowshelf,mcompand,pan,silenceremove,speechnorm,stereotools,'
+    'stereowiden,superequalizer,surround,tiltshelf,treble,tremolo,vibrato,virtualbass,volume'
+).split(',')
+BASE_PROTOCOLS = 'file,http,httpproxy,tcp,udp,data,pipe,async,cache,crypto,subfile,rtp'.split(',')
 
 
 def check_native(target, lock):
@@ -35,11 +56,85 @@ def apply_coreaudio_fix(source):
     text = file.read_text(encoding='utf-8')
     if text.count(before) != 1 or after in text: raise ValueError('CoreAudio patch context mismatch')
     file.write_text(text.replace(before, after), encoding='utf-8')
-    return {'file': 'meson.build', 'resultSHA256': p.digest(file)}
 
 
-def ffmpeg_options(prefix, cflags, ldflags):
-    return [f'--prefix={prefix}', f'--libdir={prefix / "lib"}', '--enable-static', '--disable-shared', '--enable-pic', '--disable-autodetect', '--disable-gpl', '--disable-nonfree', '--disable-programs', '--disable-doc', '--disable-debug', '--enable-network', '--disable-avdevice', '--disable-encoders', '--disable-muxers', '--disable-hwaccels', '--disable-videotoolbox', '--disable-audiotoolbox', '--disable-x86asm', '--disable-v4l2-m2m', '--disable-vaapi', '--disable-vdpau', '--disable-vulkan', '--disable-decoders', '--enable-decoder=' + ','.join(AUDIO_DECODERS), '--disable-demuxers', '--enable-demuxer=' + AUDIO_DEMUXERS, '--disable-protocols', '--enable-protocol=file,http,tcp,pipe,crypto', '--disable-filters', '--enable-filter=aresample,aformat,anull,atempo,volume,pan,abuffer,abuffersink', '--extra-cflags=' + cflags, '--extra-ldflags=' + ldflags]
+def ffmpeg_options(prefix, cflags, ldflags, system):
+    protocols = BASE_PROTOCOLS + (['https', 'tls'] if system == 'darwin' else [])
+    options = [
+        f'--prefix={prefix}', f'--libdir={prefix / "lib"}', '--enable-static', '--disable-shared',
+        '--enable-pic', '--disable-autodetect', '--disable-gpl', '--disable-nonfree',
+        '--disable-programs', '--disable-doc', '--disable-debug', '--enable-network',
+        '--disable-avdevice', '--disable-encoders', '--disable-muxers', '--disable-hwaccels',
+        '--disable-videotoolbox', '--disable-audiotoolbox', '--disable-x86asm',
+        '--disable-v4l2-m2m', '--disable-vaapi', '--disable-vdpau', '--disable-vulkan',
+        '--disable-decoders', '--enable-decoder=' + ','.join(AUDIO_DECODERS), '--enable-demuxers',
+        '--disable-protocols', '--enable-protocol=' + ','.join(protocols),
+        '--disable-filters', '--enable-filter=' + ','.join(AUDIO_FILTERS),
+        '--extra-cflags=' + cflags, '--extra-ldflags=' + ldflags,
+    ]
+    if system == 'darwin':
+        options += ['--enable-securetransport', '--enable-libxml2', '--enable-small', '--enable-lto=thin']
+    return options
+
+
+def validate_ffmpeg_config(source, system):
+    config = (source / 'config.h').read_text(encoding='utf-8')
+    config += '\n' + (source / 'config_components.h').read_text(encoding='utf-8')
+    defines = dict(re.findall(r'^#define CONFIG_(\w+) ([01])$', config, re.M))
+    required = {f'{name.upper()}_DECODER': '1' for name in AUDIO_DECODERS if not name.endswith('*')}
+    required.update({f'{name.upper()}_FILTER': '1' for name in AUDIO_FILTERS})
+    required.update({f'{name.upper()}_PROTOCOL': '1' for name in BASE_PROTOCOLS})
+    required.update(IFF_DEMUXER='1', HLS_DEMUXER='1', GPL='0', NONFREE='0')
+    network = '1' if system == 'darwin' else '0'
+    required.update(HTTPS_PROTOCOL=network, TLS_PROTOCOL=network, DASH_DEMUXER=network)
+    if system == 'darwin':
+        required.update(SECURETRANSPORT='1', LIBXML2='1', SMALL='1')
+    invalid = [f'CONFIG_{name}={value} (got {defines.get(name, "missing")})'
+               for name, value in required.items() if defines.get(name) != value]
+    if invalid:
+        raise ValueError('Unexpected FFmpeg configuration: ' + ', '.join(invalid))
+
+
+def darwin_sdk_libxml2(sdk, pkgconfig):
+    include = sdk / 'usr/include/libxml2'
+    header = (include / 'libxml/xmlversion.h').read_text(encoding='utf-8')
+    version = re.search(r'^#define LIBXML_DOTTED_VERSION "([\d.]+)"$', header, re.M)
+    if not version or not (sdk / 'usr/lib/libxml2.tbd').is_file():
+        raise ValueError(f'SDK libxml2 headers or link stub not found: {sdk}')
+    # Xcode supplies the headers and system-library stub but no pkg-config file.
+    pkgconfig.write_text(
+        f'Name: SDK libxml2\nDescription: macOS SDK libxml2\nVersion: {version[1]}\n'
+        f'Cflags: -I"{include.as_posix()}"\nLibs: -lxml2\n', encoding='utf-8')
+
+
+def apply_darwin_mpv_exports(source):
+    exports = sorted({f'_{name}' for header in (source / 'include/mpv').glob('*.h')
+                      for name in re.findall(r'^MPV_EXPORT\s+[^\n(]*\b(mpv_\w+)\(',
+                                             header.read_text(encoding='utf-8'), re.M)})
+    if not exports:
+        raise ValueError('No public libmpv symbols found in pinned headers')
+    (source / 'libmpv-darwin.exports').write_text('\n'.join(exports) + '\n', encoding='utf-8')
+    file = source / 'meson.build'
+    before = "link_args: cc.get_supported_link_arguments(['-Wl,-Bsymbolic']),"
+    after = ("link_args: ['-Wl,-dead_strip', '-Xlinker', '-exported_symbols_list',\n"
+             "                             '-Xlinker', meson.current_source_dir() / 'libmpv-darwin.exports'],\n"
+             "                 link_depends: files('libmpv-darwin.exports'),")
+    text = file.read_text(encoding='utf-8')
+    if text.count(before) != 1:
+        raise ValueError('libmpv linker arguments patch context mismatch')
+    file.write_text(text.replace(before, after), encoding='utf-8')
+    return exports
+
+
+def validate_darwin_mpv_compiler_options(build_dir):
+    commands = json.loads((build_dir / 'compile_commands.json').read_text(encoding='utf-8'))
+    if not commands:
+        raise ValueError('No Darwin libmpv compile commands')
+    for entry in commands:
+        options = shlex.split(entry['command'])
+        optimization = [option for option in options if option.startswith('-O')]
+        if optimization[-1:] != ['-Os'] or '-flto=thin' not in options:
+            raise ValueError(f'Darwin libmpv compile command lacks effective -Os or ThinLTO: {entry["file"]}')
 
 
 def materials(output, sources, archives, lock):
@@ -78,7 +173,8 @@ def source_build(target, stage, cache, lock, offline, jobs):
     env = dict(os.environ, PKG_CONFIG_PATH='', PKG_CONFIG_LIBDIR=(prefix / 'lib/pkgconfig').as_posix(), CFLAGS='-O2 -fPIC', CXXFLAGS='-O2 -fPIC', LDFLAGS='', SOURCE_DATE_EPOCH='1793836800')
     cross_options, ffmpeg_cross = [], []
     if system == 'darwin':
-        apple_arch = 'arm64' if arch == 'arm64' else 'x86_64'; env.update(CC=f'clang -arch {apple_arch}', CXX=f'clang++ -arch {apple_arch}', MACOSX_DEPLOYMENT_TARGET='11.0')
+        sdk = Path(env.get('SDKROOT') or p.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], capture=True).strip())
+        apple_arch = 'arm64' if arch == 'arm64' else 'x86_64'; env.update(CC=f'clang -arch {apple_arch}', CXX=f'clang++ -arch {apple_arch}', MACOSX_DEPLOYMENT_TARGET='11.0', SDKROOT=str(sdk))
         env['CFLAGS'] += f' -arch {apple_arch} -mmacosx-version-min=11.0'; env['CXXFLAGS'] += f' -arch {apple_arch} -mmacosx-version-min=11.0'; env['LDFLAGS'] = f'-arch {apple_arch} -mmacosx-version-min=11.0'
     elif system == 'linux':
         triplet = 'aarch64-linux-gnu' if arch == 'arm64' else 'x86_64-linux-gnu'; env['PKG_CONFIG_LIBDIR'] += f':/usr/lib/{triplet}/pkgconfig:/usr/share/pkgconfig'
@@ -97,7 +193,12 @@ def source_build(target, stage, cache, lock, offline, jobs):
         if system == 'darwin' and arch != p.host()[1]:
             cross = stage / 'cross.ini'; cross.write_text("[binaries]\nc = ['clang', '-arch', '" + apple_arch + "']\ncpp = ['clang++', '-arch', '" + apple_arch + "']\nobjc = ['clang', '-arch', '" + apple_arch + "']\nobjcpp = ['clang++', '-arch', '" + apple_arch + "']\nar = 'ar'\nstrip = 'strip'\npkg-config = '" + str(wrapper) + "'\n[host_machine]\nsystem = 'darwin'\ncpu_family = '" + apple_arch + "'\ncpu = '" + apple_arch + "'\nendian = 'little'\n[properties]\nneeds_exe_wrapper = true\n", encoding='utf-8'); cross_options = ['--cross-file', cross]; ffmpeg_cross = ['--enable-cross-compile', '--target-os=darwin', '--arch=' + apple_arch]
     def meson(name, options):
-        build = work / (name + '-build'); execute(['meson', 'setup', build, sources[name], f'--prefix={prefix}', '--libdir=lib', '--buildtype=release', '--default-library=static', '--wrap-mode=nodownload', '-Db_staticpic=true', '-Db_lundef=true', '-Dauto_features=disabled', *cross_options, *options]); execute(['meson', 'compile', '-C', build, f'-j{jobs}']); execute(['meson', 'install', '-C', build])
+        build = work / (name + '-build')
+        execute(['meson', 'setup', build, sources[name], f'--prefix={prefix}', '--libdir=lib', '--buildtype=release', '--default-library=static', '--wrap-mode=nodownload', '-Db_staticpic=true', '-Db_lundef=true', '-Dauto_features=disabled', *cross_options, *options])
+        if name == 'mpv' and system == 'darwin':
+            validate_darwin_mpv_compiler_options(build)
+        execute(['meson', 'compile', '-C', build, f'-j{jobs}'])
+        execute(['meson', 'install', '-C', build])
     # 保留 Lua 选项以兼容 HE-Music；实例以 load-scripts=no 关闭自动加载。
     lua = sources['lua']
     execute(['make', '-C', lua / 'src', 'liblua.a', 'CC=' + env.get('CC', 'cc'),
@@ -113,20 +214,39 @@ def source_build(target, stage, cache, lock, offline, jobs):
         + ('' if system == 'windows' else ' -lm') + '\nCflags: -I${includedir}\n', encoding='utf-8')
     meson('freetype', ['-Dharfbuzz=disabled', '-Dzlib=disabled']); meson('fribidi', ['-Ddocs=false', '-Dbin=false', '-Dtests=false']); meson('harfbuzz', ['-Dfreetype=enabled', '-Dtests=disabled', '-Dutilities=disabled']); meson('libass', ['-Drequire-system-font-provider=false'])
     shutil.copytree(sources['fast_float'] / 'include/fast_float', sources['libplacebo'] / '3rdparty/fast_float/include/fast_float', dirs_exist_ok=True); shutil.copytree(sources['vulkan-headers'] / 'include', prefix / 'include', dirs_exist_ok=True); env['CFLAGS'] += f' -I"{(prefix / "include").as_posix()}"'; env['CXXFLAGS'] += f' -I"{(prefix / "include").as_posix()}"'; meson('libplacebo', ['-Ddemos=false', '-Dtests=false', '-Dbench=false', '-Dfuzz=false'])
-    ffmpeg = sources['ffmpeg']; execute([ffmpeg / 'configure', *ffmpeg_options(prefix, env['CFLAGS'], env['LDFLAGS']), *ffmpeg_cross], ffmpeg)
-    config = (ffmpeg / 'config.h').read_text(encoding='utf-8'); components = (ffmpeg / 'config_components.h').read_text(encoding='utf-8') if (ffmpeg / 'config_components.h').exists() else ''
-    if not re.search(r'^#define CONFIG_DST_DECODER 1$', config, re.M) and not re.search(r'^#define CONFIG_DST_DECODER 1$', components, re.M): raise ValueError('FFmpeg DST decoder is not enabled')
+    if system == 'darwin':
+        darwin_sdk_libxml2(sdk, prefix / 'lib/pkgconfig/libxml-2.0.pc')
+        ffmpeg_cross += ['--pkg-config=' + env['PKG_CONFIG']]
+    ffmpeg = sources['ffmpeg']
+    execute([ffmpeg / 'configure', *ffmpeg_options(prefix, env['CFLAGS'], env['LDFLAGS'], system), *ffmpeg_cross], ffmpeg)
+    validate_ffmpeg_config(ffmpeg, system)
     execute(['make', f'-j{jobs}'], ffmpeg); execute(['make', 'install'], ffmpeg)
     env['LDFLAGS'] += ' -lc++' if system in ('darwin', 'windows') else ' -lstdc++'
     if system == 'windows':
         link_map = stage / 'mpv-link.map'
         env['LDFLAGS'] += f' -Wl,-Map,"{link_map.as_posix()}"'
         env['LDFLAGS'] += f' -Wl,--reproduce="{link_map.with_suffix(".repro.tar").as_posix()}"'
-    adjustments = [apply_coreaudio_fix(sources['mpv'])] if system == 'darwin' else []
+    adjustments = []
     mpv_options = ['--default-library=shared', '-Dgpl=false', '-Dcplayer=false', '-Dlibmpv=true', '-Dbuild-date=false', '-Dlua=lua52', '-Dgl=disabled', '-Dmanpage-build=disabled'] + (['-Dcoreaudio=enabled'] if system == 'darwin' else ['-Dwasapi=enabled', '-Dwin32-threads=enabled'] if system == 'windows' else ['-Dpulse=enabled'])
+    if system == 'darwin':
+        mpv = sources['mpv']
+        apply_coreaudio_fix(mpv)
+        exports = apply_darwin_mpv_exports(mpv)
+        adjustments = [{'file': name, 'resultSHA256': p.digest(mpv / name)}
+                       for name in ('meson.build', 'libmpv-darwin.exports')]
+        mpv_options += ['-Db_lto=true', '-Db_lto_mode=thin']
+        # mpv's project -O3 follows Meson's optimization flags; the user flags are last.
+        for key in ('CFLAGS', 'CXXFLAGS'):
+            env[key] = env[key].replace('-O2 ', '-Os ', 1)
     meson('mpv', mpv_options)
     output = stage / 'mpv'; output.mkdir(); filename = p.LIBRARIES[system]; shutil.copy2((prefix / ('bin' if system == 'windows' else 'lib') / filename).resolve(), output / filename)
-    if system == 'darwin': execute(['install_name_tool', '-id', '@loader_path/libmpv.2.dylib', output / filename]); execute(['codesign', '--force', '--sign', '-', output / filename]); execute(['codesign', '--verify', '--strict', output / filename])
+    if system == 'darwin':
+        actual_exports = p.run(['nm', '-gjU', output / filename], capture=True).splitlines()
+        if sorted(actual_exports) != exports:
+            raise ValueError('Darwin libmpv exports do not match the public headers')
+        execute(['install_name_tool', '-id', '@loader_path/libmpv.2.dylib', output / filename])
+        execute(['codesign', '--force', '--sign', '-', output / filename])
+        execute(['codesign', '--verify', '--strict', output / filename])
     else: execute(['llvm-strip' if system == 'windows' else 'strip', '--strip-unneeded', output / filename])
     runtime_dlls = []
     if system == 'windows':
@@ -151,7 +271,7 @@ def source_build(target, stage, cache, lock, offline, jobs):
         folder = config_dir / name; folder.mkdir(); shutil.copy2(work / (name + '-build') / 'meson-info/intro-buildoptions.json', folder / 'options.json'); shutil.copy2(work / (name + '-build') / 'meson-logs/meson-log.txt', folder / 'meson-log.txt')
     toolchain = {'compiler': p.run(['clang' if system == 'windows' else 'cc', '--version'], capture=True), 'python': sys.version}
     if system == 'windows': toolchain.update(msystem=os.environ['MSYSTEM'], runnerImage=os.environ.get('ImageVersion', 'unknown'), packages=p.run(['pacman', '-Q'], capture=True), packageMetadata=p.run(['pacman', '-Qi'], capture=True), runtimeSourceStatus='pending-toolchain-runtime-review'); shutil.copy2(native, config_dir / 'windows-native.ini')
-    elif system == 'darwin': toolchain['sdk'] = p.run(['xcrun', '--show-sdk-version'], capture=True)
+    elif system == 'darwin': toolchain['sdk'] = p.run(['xcrun', '--show-sdk-version'], env=env, capture=True)
     else: toolchain['systemPackages'] = p.run(['dpkg-query', '-W', '-f=${Package}=${Version}\\n', 'libc6', 'libpulse0', 'libstdc++6'], capture=True)
     p.atomic_json(config_dir / 'toolchain.json', toolchain); shutil.copy2(ffmpeg / 'config.h', config_dir / 'ffmpeg-config.h'); shutil.copy2(ffmpeg / 'config_components.h', config_dir / 'ffmpeg-config_components.h'); shutil.copy2(ffmpeg / 'ffbuild/config.mak', config_dir / 'ffmpeg-config.mak'); p.atomic_json(config_dir / 'commands.json', commands); p.atomic_json(config_dir / 'mpv-source-adjustments.json', adjustments)
     p.atomic_json(output / 'build-info.json', {'target': target, 'host': platform.platform(), 'commit': os.environ.get('GITHUB_SHA', 'local'), 'repository': os.environ.get('GITHUB_REPOSITORY', 'he-music/mpv-bundles'), 'runID': os.environ.get('GITHUB_RUN_ID', 'local'), 'audioOnly': True, 'scripts': 'supported; automatic loading disabled by consumers', 'dstDecoder': True})
