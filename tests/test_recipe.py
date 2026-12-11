@@ -23,8 +23,9 @@ class RecipeTests(unittest.TestCase):
                 self.assertTrue(all(pkg.startswith(prefix) for pkg in packages))
                 for pkg, version in policy['packageVersions'].items():
                     self.assertEqual(packages[prefix + pkg], version)
-                for tool in ('clang', 'llvm', 'lld', 'libc++-runtime'):
+                for tool in ('clang', 'llvm', 'lld', 'libc++'):
                     self.assertEqual(packages[prefix + tool], packages[prefix + 'compiler-rt'])
+                self.assertNotIn(prefix + 'libc++-runtime', packages)
 
     def test_pinned_versions_targets_and_https_digests(self):
         lock = json.loads((ROOT / 'scripts/mpv/sources.lock.json').read_text())

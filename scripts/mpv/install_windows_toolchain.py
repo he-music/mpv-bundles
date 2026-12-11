@@ -10,8 +10,9 @@ from tempfile import TemporaryDirectory
 
 POLICY = Path(__file__).with_name('windows-runtimes.lock.json')
 TARGETS = {'windows/amd64': ('CLANG64', 'clang64'), 'windows/arm64': ('CLANGARM64', 'clangarm64')}
-LLVM_TOOLS = ('clang', 'clang-libs', 'libc++-runtime', 'lld', 'llvm', 'llvm-libs', 'llvm-tools')
+LLVM_TOOLS = ('clang', 'clang-libs', 'lld', 'llvm', 'llvm-libs', 'llvm-tools')
 SIGNATURE_CONFIG = '[options]\nSigLevel = Required TrustedOnly\nLocalFileSigLevel = Required TrustedOnly\n'
+ALLOW_CONFLICT_REMOVAL = ('--ask', '4')  # ALPM_QUESTION_CONFLICT_PKG
 
 
 def package_plan(target, policy):
@@ -39,6 +40,8 @@ def install(target, policy):
         return dict(line.split() for line in output.splitlines())
 
     current = installed()
+    prefix = policy['architectures'][target.split('/')[1]]['packagePrefix']
+    split_runtime = prefix + 'libc++-runtime'
     missing = {pkg: version for pkg, version in packages.items() if current.get(pkg) != version}
     with TemporaryDirectory(prefix='mpv-windows-toolchain-') as tmp:
         archives = []
@@ -54,13 +57,18 @@ def install(target, policy):
             # Use the runner's MSYS2 keyring; require signatures for local archives too.
             config = 'pacman-signatures.conf'
             (Path(tmp) / config).write_text(SIGNATURE_CONFIG, encoding='ascii', newline='\n')
-            subprocess.run([pacman, '--config', './' + config, '-U', '--noconfirm', *archives],
+            # Locked libc++ provides cc-libs itself, before the runtime became a separate package.
+            replace = ALLOW_CONFLICT_REMOVAL if split_runtime in current else ()
+            subprocess.run([pacman, '--config', './' + config, '-U', '--noconfirm', *replace, *archives],
                            cwd=tmp, check=True)
 
-    current = installed()
+    updated = installed()
+    unexpected = current.keys() - updated.keys() - {split_runtime}
+    if unexpected or split_runtime in updated:
+        raise ValueError(f'Unexpected package removals or split runtime still installed: {sorted(unexpected)}')
     for package, version in packages.items():
-        if current.get(package) != version:
-            raise ValueError(f'Expected {package} {version}, found {current.get(package)!r}')
+        if updated.get(package) != version:
+            raise ValueError(f'Expected {package} {version}, found {updated.get(package)!r}')
 
 
 if __name__ == '__main__':

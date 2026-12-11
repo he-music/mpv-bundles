@@ -133,7 +133,8 @@ jobs:
           msystem: ${{ matrix.msystem }}
           update: true
           install: >-
-            make diffutils tar xz curl
+            make diffutils tar xz curl python
+            ${{ matrix.mingw }}-libxml2
             ${{ matrix.mingw }}-python
             ${{ matrix.mingw }}-ninja
             ${{ matrix.mingw }}-python-pip
@@ -141,7 +142,7 @@ jobs:
         if: startsWith(matrix.target, 'windows/')
         shell: msys2 {0}
         run: |
-          python scripts/mpv/install_windows_toolchain.py --target "${{ matrix.target }}"
+          /usr/bin/python scripts/mpv/install_windows_toolchain.py --target "${{ matrix.target }}"
           python -m pip install -r requirements-build.txt
           python tests/probe_windows_link.py
           python scripts/mpv/prepare.py --fetch-only --target "${{ matrix.target }}"
