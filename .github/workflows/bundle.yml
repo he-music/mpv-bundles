@@ -1,25 +1,7 @@
-name: Build libmpv bundles
+name: Validate AC-4 and equalizer candidates
 
 "on":
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Bundle version (v<mpv>-<recipe revision>)"
-        type: string
-        default: v0.42.0-1
-      create_release:
-        description: "Create a draft after all five targets pass"
-        type: boolean
-        default: false
-  push:
-    tags:
-      - "v*"
-  pull_request:
-    paths:
-      - "scripts/**"
-      - "tests/**"
-      - "requirements-*.txt"
-      - ".github/workflows/bundle.yml"
 
 permissions:
   contents: read
@@ -44,7 +26,7 @@ jobs:
       - name: Validate bundle version
         id: version
         env:
-          REQUESTED_VERSION: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || 'v0.42.0-1' }}
+          REQUESTED_VERSION: v0.42.0-90
         run: |
           python - <<'PY'
           import os
@@ -117,13 +99,14 @@ jobs:
             ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11 \
             bash -ec '
               apt-get update
-              apt-get install -y ca-certificates build-essential binutils libpulse-dev python3-venv xz-utils
+              apt-get install -y ca-certificates build-essential binutils git libpulse-dev python3-venv xz-utils
               python3 -m venv build/tools
               export PATH="$PWD/build/tools/bin:$PATH"
               python -m pip install -r requirements-build.txt
               python scripts/mpv/prepare.py --offline --target "$BUNDLE_TARGET"
               python scripts/mpv/prepare.py --check --offline --target "$BUNDLE_TARGET"
               python scripts/validate_dst.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --target "$BUNDLE_TARGET"
+              python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
               python scripts/release.py package --target "$BUNDLE_TARGET" --version "$BUNDLE_VERSION"
             '
       - name: Install native Windows toolchain
@@ -133,7 +116,7 @@ jobs:
           msystem: ${{ matrix.msystem }}
           update: true
           install: >-
-            make diffutils tar xz curl python
+            make diffutils git tar xz curl python
             ${{ matrix.mingw }}-libxml2
             ${{ matrix.mingw }}-python
             ${{ matrix.mingw }}-ninja
@@ -149,6 +132,7 @@ jobs:
           python scripts/mpv/prepare.py --offline --target "${{ matrix.target }}"
           python scripts/mpv/prepare.py --check --offline --target "${{ matrix.target }}"
           python scripts/validate_dst.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --target "${{ matrix.target }}"
+          python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
           python scripts/release.py package --target "${{ matrix.target }}" --version "$BUNDLE_VERSION"
       - name: Build and package macOS universal bundle
         if: matrix.target == 'darwin/universal'
@@ -161,13 +145,8 @@ jobs:
           python scripts/mpv/prepare.py --offline --target darwin/universal
           python scripts/mpv/prepare.py --check --offline --target darwin/universal
           python scripts/validate_dst.py --resources build/mpv-cache/prepared/darwin-universal/mpv --target darwin/universal
+          python scripts/mpv/smoke.py --resources build/mpv-cache/prepared/darwin-universal/mpv --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
           python scripts/release.py package --target darwin/universal --version "$BUNDLE_VERSION"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: libmpv-${{ matrix.asset_name }}
-          path: dist/libmpv-${{ matrix.asset_name }}-${{ needs.validate.outputs.version }}.tar.gz
-          if-no-files-found: error
-          retention-days: 14
       - name: Preserve build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
@@ -177,37 +156,3 @@ jobs:
             build/mpv-cache/diagnostics/
           if-no-files-found: ignore
           retention-days: 7
-
-  release-draft:
-    needs: [validate, build]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: libmpv-*
-          path: build/full-bundles
-          merge-multiple: true
-      - name: Verify all five bundles and create download manifest
-        env:
-          BUNDLE_VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          python scripts/release.py index --version "$BUNDLE_VERSION" --output-dir build/full-bundles
-          SOURCE_INDEX_SHA=$(sha256sum build/full-bundles/manifest.json | cut -d ' ' -f 1)
-          python scripts/split_release.py --version "$BUNDLE_VERSION" \
-            --input-dir build/full-bundles --output-dir dist \
-            --expected-source-manifest-sha256 "$SOURCE_INDEX_SHA"
-      - name: Create draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUNDLE_VERSION: ${{ needs.validate.outputs.version }}
-        run: |
-          gh release create "$BUNDLE_VERSION" --repo "${{ github.repository }}" \
-            dist/*.tar.gz dist/manifest.json dist/SHA256SUMS \
-            --target "$GITHUB_SHA" --draft --title "$BUNDLE_VERSION" --notes-file README.md

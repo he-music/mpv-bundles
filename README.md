@@ -1,5 +1,8 @@
 # mpv-bundles
 
+本分支仅验证 **MP4 内的 AC-4 解码与均衡器**，不上传 libmpv 归档、不打 tag、不创建 Release。
+官方 FFmpeg 9.1 源码归档保持原样，校验摘要后在解包目录应用 AC-4 候选补丁。
+
 独立构建、验证和分发面向音乐播放的 libmpv。消费项目下载固定版本的 GitHub Release
 资源即可使用，开发和打包过程不再要求编译 mpv／FFmpeg。
 

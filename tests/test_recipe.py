@@ -49,8 +49,7 @@ class RecipeTests(unittest.TestCase):
                 options = build.ffmpeg_options(Path('/tmp/prefix'), '', '', system)
                 self.assertTrue({'--disable-gpl', '--disable-nonfree', '--enable-demuxers'} <= set(options))
                 decoders = requested(options, 'decoder')
-                self.assertTrue({'dst', 'atrac9', 'pcm*', 'adpcm*'} <= decoders)
-                self.assertNotIn('ac4', decoders)
+                self.assertTrue({'dst', 'ac4', 'atrac9', 'pcm*', 'adpcm*'} <= decoders)
                 self.assertTrue({'equalizer', 'anequalizer', 'alimiter'} <= requested(options, 'filter'))
                 protocols = requested(options, 'protocol')
                 self.assertTrue({'file', 'http', 'tcp', 'udp', 'pipe', 'crypto', 'httpproxy'} <= protocols)
@@ -114,16 +113,23 @@ class RecipeTests(unittest.TestCase):
         self.assertIn("'-Dlua=lua52'", text)
         self.assertNotIn("'-Dlua=disabled'", text)
         smoke_text = (ROOT / 'scripts/mpv/smoke.py').read_text()
-        self.assertIn('codec != "dst"', smoke_text)
+        self.assertIn('codec != expected_codec', smoke_text)
+        self.assertIn('resolve(strict=True), "dst"', smoke_text)
+        self.assertIn('resolve(strict=True), "ac4"', smoke_text)
         self.assertIn('not-executed: no --dst-sample supplied', smoke_text)
 
-    def test_workflow_release_and_platform_contracts(self):
+    def test_workflow_validation_and_platform_contracts(self):
         text = (ROOT / '.github/workflows/bundle.yml').read_text()
-        for item in ('asset_name:', 'if-no-files-found: error', 'CLANG64', 'CLANGARM64', 'msys2 {0}', 'requirements-build.txt', 'GITHUB_SHA', 'ubuntu:22.04@sha256:', '--repo "${{ github.repository }}"', 'SHA256SUMS'):
+        for item in ('asset_name:', 'CLANG64', 'CLANGARM64', 'msys2 {0}', 'requirements-build.txt', 'GITHUB_SHA', 'ubuntu:22.04@sha256:'):
             self.assertIn(item, text)
         self.assertNotIn('name: libmpv-${{ matrix.target }}', text)
         self.assertEqual(text.count('prepare.py --fetch-only --target'), 3)
         self.assertEqual(text.count('python scripts/validate_dst.py --resources'), 3)
+        self.assertEqual(text.count('--verify-equalizer'), 3)
+        self.assertNotIn('gh release create', text)
+
+    def test_ac4_patch_digest(self):
+        self.assertEqual(prepare.digest(ROOT / 'patches' / build.AC4_PATCH), build.AC4_PATCH_SHA256)
 
 
 if __name__ == '__main__':

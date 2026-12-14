@@ -10,9 +10,12 @@ import sys
 
 import prepare as p
 
+AC4_PATCH = 'ffmpeg-9.1-ac4-experimental-decoder.patch'
+AC4_PATCH_SHA256 = '352fe448308552fd1becde00c02bedcf0cdd0bd4aa69be2786bbe2723d355997'
+
 # FFmpeg names compressed DSDIFF audio decoder dst; keep this explicit regression contract.
 AUDIO_DECODERS = (
-    'aac,aac_fixed,aac_latm,ac3,adpcm*,alac,als,amrnb,amrwb,ape,atrac1,atrac3,atrac3al,'
+    'aac,aac_fixed,aac_latm,ac3,ac4,adpcm*,alac,als,amrnb,amrwb,ape,atrac1,atrac3,atrac3al,'
     'atrac3p,atrac3pal,atrac9,cook,dca,dolby_e,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,'
     'dsd_msbf_planar,dst,eac3,flac,g723_1,g729,gsm,gsm_ms,iac,imc,mace3,mace6,mlp,mp1,'
     'mp1float,mp2,mp2float,mp3,mp3float,mp3adu,mp3adufloat,mp3on4,mp3on4float,mpc7,mpc8,'
@@ -149,6 +152,8 @@ def materials(output, sources, archives, lock):
     shutil.copy2(p.ROOT / 'requirements-build.txt', output / 'rebuild/requirements-build.txt')
     shutil.copy2(p.ROOT / 'LICENSES.md', output / 'rebuild/LICENSES.md')
     shutil.copy2(p.ROOT / 'LICENSE', output / 'rebuild/LICENSE')
+    patches = output / 'rebuild/patches'; patches.mkdir()
+    shutil.copy2(p.ROOT / 'patches' / AC4_PATCH, patches / AC4_PATCH)
     shutil.copy2(p.ROOT / 'LICENSES.md', output / 'licenses/NOTICES.md')
     if p.host()[0] == 'windows':
         mingw = os.environ.get('MINGW_PREFIX')
@@ -169,6 +174,10 @@ def source_build(target, stage, cache, lock, offline, jobs):
         if not shutil.which(tool): raise ValueError(f'Missing build tool: {tool}')
     archives = {name: p.fetch(entry, cache, offline) for name, entry in lock['sources'].items()}
     work = stage / 'work'; sources = {name: p.extract(file, work / name, lock['sources'][name]['root']) for name, file in archives.items()}
+    patch = p.ROOT / 'patches' / AC4_PATCH
+    if p.digest(patch) != AC4_PATCH_SHA256: raise ValueError('Unexpected AC-4 patch digest')
+    p.run(['git', 'apply', '--check', patch], cwd=sources['ffmpeg'])
+    p.run(['git', 'apply', patch], cwd=sources['ffmpeg'])
     prefix = (stage / 'prefix').resolve(); prefix.mkdir()
     env = dict(os.environ, PKG_CONFIG_PATH='', PKG_CONFIG_LIBDIR=(prefix / 'lib/pkgconfig').as_posix(), CFLAGS='-O2 -fPIC', CXXFLAGS='-O2 -fPIC', LDFLAGS='', SOURCE_DATE_EPOCH='1793836800')
     cross_options, ffmpeg_cross = [], []

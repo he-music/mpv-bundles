@@ -10,6 +10,7 @@ AGPL-3.0。以下第三方库保留各自上游许可证；脚本许可不改变
 | --- | --- |
 | mpv | LGPL；配置 `gpl=false`，保留该版本的 LGPL 及版权声明 |
 | FFmpeg | LGPL；关闭 GPL／nonfree 组件，包含该版本许可文件 |
+| AC-4 候选解码器 | 源于 Paul B. Mahol 的 LGPL 实现，参考 [ferrellsl/ffmpeg-ac4](https://github.com/ferrellsl/ffmpeg-ac4/tree/7c650ca1dd1928c4d521fd905d52571d2e8035ae) 与 [funnymanva/ffmpeg-with-ac4](https://github.com/funnymanva/ffmpeg-with-ac4/tree/e346c55b87213438de32e9aae08338cb4809c21e)。补丁保留版权和许可头，叠加 FFmpeg 9.1 适配及 IMS 修补。它不是 FFmpeg 9.1 上游特性；分发评估需另行完成。 |
 | libplacebo、FriBidi | LGPL；保留各自的上游声明 |
 | FreeType | 本配方选择 FTL，附带 `FTL.TXT` 与上游许可说明 |
 | libass、HarfBuzz、fast_float、Vulkan-Headers、pkgconf | 各自的上游许可，随源码及 `licenses/` 提供 |
