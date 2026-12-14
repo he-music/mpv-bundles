@@ -126,6 +126,8 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(text.count('prepare.py --fetch-only --target'), 3)
         self.assertEqual(text.count('python scripts/validate_dst.py --resources'), 3)
         self.assertEqual(text.count('--verify-equalizer'), 3)
+        self.assertIn('apt-get install -y ca-certificates build-essential binutils git ', text)
+        self.assertIn('make diffutils git tar xz curl python', text)
         self.assertIn('--draft --title', text)
 
     def test_ac4_patch_digest(self):

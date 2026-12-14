@@ -117,7 +117,7 @@ jobs:
             ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11 \
             bash -ec '
               apt-get update
-              apt-get install -y ca-certificates build-essential binutils libpulse-dev python3-venv xz-utils
+              apt-get install -y ca-certificates build-essential binutils git libpulse-dev python3-venv xz-utils
               python3 -m venv build/tools
               export PATH="$PWD/build/tools/bin:$PATH"
               python -m pip install -r requirements-build.txt
@@ -134,7 +134,7 @@ jobs:
           msystem: ${{ matrix.msystem }}
           update: true
           install: >-
-            make diffutils tar xz curl python
+            make diffutils git tar xz curl python
             ${{ matrix.mingw }}-libxml2
             ${{ matrix.mingw }}-python
             ${{ matrix.mingw }}-ninja
