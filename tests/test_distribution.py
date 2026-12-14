@@ -28,9 +28,12 @@ class WorkflowTests(unittest.TestCase):
             if row["target"].startswith("windows/"):
                 self.assertTrue(row["mingw"].startswith("mingw-w64-clang-"))
                 self.assertIn(row["msystem"], ("CLANG64", "CLANGARM64"))
-        self.assertEqual(set(flow["on"]), {"workflow_dispatch"})
+        self.assertEqual(set(flow["on"]), {"workflow_dispatch", "push", "pull_request"})
         self.assertEqual(flow["permissions"], {"contents": "read"})
-        self.assertEqual(set(flow["jobs"]), {"validate", "build"})
+        release = flow["jobs"]["release-draft"]
+        self.assertEqual(release["needs"], ["validate", "build"])
+        self.assertEqual(release["permissions"], {"contents": "write"})
+        self.assertIn("inputs.create_release", release["if"])
 
 
 class IntegrityTests(unittest.TestCase):

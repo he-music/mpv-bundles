@@ -126,7 +126,7 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(text.count('prepare.py --fetch-only --target'), 3)
         self.assertEqual(text.count('python scripts/validate_dst.py --resources'), 3)
         self.assertEqual(text.count('--verify-equalizer'), 3)
-        self.assertNotIn('gh release create', text)
+        self.assertIn('--draft --title', text)
 
     def test_ac4_patch_digest(self):
         self.assertEqual(prepare.digest(ROOT / 'patches' / build.AC4_PATCH), build.AC4_PATCH_SHA256)
