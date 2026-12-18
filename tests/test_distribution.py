@@ -28,9 +28,12 @@ class WorkflowTests(unittest.TestCase):
             if row["target"].startswith("windows/"):
                 self.assertTrue(row["mingw"].startswith("mingw-w64-clang-"))
                 self.assertIn(row["msystem"], ("CLANG64", "CLANGARM64"))
-        draft = flow["jobs"]["release-draft"]
-        self.assertIn("refs/tags/v", draft["if"])
-        self.assertTrue(any(step.get("uses", "").startswith("actions/checkout@") for step in draft["steps"]))
+        self.assertEqual(set(flow["on"]), {"workflow_dispatch", "push", "pull_request"})
+        self.assertEqual(flow["permissions"], {"contents": "read"})
+        release = flow["jobs"]["release-draft"]
+        self.assertEqual(release["needs"], ["validate", "build"])
+        self.assertEqual(release["permissions"], {"contents": "write"})
+        self.assertIn("inputs.create_release", release["if"])
 
 
 class IntegrityTests(unittest.TestCase):
@@ -74,8 +77,10 @@ class ReleaseTests(unittest.TestCase):
         directory.mkdir(parents=True)
         library = prepare.LIBRARIES[target.split("/")[0]]
         (directory / library).write_bytes(b"test library")
-        manifest = {"schemaVersion": 1, "mpvVersion": "0.42.0", "ffmpegVersion": "8.0.1",
-                    "clientAPI": "2.6", "recipeSHA256": prepare.recipe_digest(), "target": target,
+        lock = json.loads(prepare.LOCK.read_text())
+        manifest = {"schemaVersion": 1, "mpvVersion": lock["mpvVersion"],
+                    "ffmpegVersion": lock["sources"]["ffmpeg"]["version"], "clientAPI": lock["clientAPI"],
+                    "recipeSHA256": prepare.recipe_digest(), "target": target,
                     "files": prepare.inventory(directory), "details": {"correspondingSourceStatus": "project-fixed-sources-and-windows-runtime-materials" if target.startswith("windows/") else "project-fixed-sources"}}
         (directory / "manifest.json").write_text(json.dumps(manifest))
         return manifest

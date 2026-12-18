@@ -6,7 +6,7 @@ name: Build libmpv bundles
       version:
         description: "Bundle version (v<mpv>-<recipe revision>)"
         type: string
-        default: v0.42.0-1
+        default: v0.42.0-4
       create_release:
         description: "Create a draft after all five targets pass"
         type: boolean
@@ -92,7 +92,7 @@ jobs:
           path: |
             build/mpv-cache/*.tar.*
           key: mpv-sources-${{ hashFiles('scripts/mpv/sources.lock.json', 'scripts/mpv/windows-runtimes.lock.json') }}
-      - name: Download locked upstream source snapshot
+      - name: Seed cache from the existing source snapshot
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,6 +107,7 @@ jobs:
           BUNDLE_GITHUB_REPOSITORY: ${{ github.repository }}
           BUNDLE_GITHUB_RUN_ID: ${{ github.run_id }}
         run: |
+          python3 scripts/mpv/prepare.py --fetch-only --target "${{ matrix.target }}"
           docker run --rm \
             -e GITHUB_SHA="$BUNDLE_GITHUB_SHA" \
             -e GITHUB_REPOSITORY="$BUNDLE_GITHUB_REPOSITORY" \
@@ -116,13 +117,14 @@ jobs:
             ubuntu:22.04@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11 \
             bash -ec '
               apt-get update
-              apt-get install -y ca-certificates build-essential binutils libpulse-dev python3-venv xz-utils
+              apt-get install -y ca-certificates build-essential binutils git libpulse-dev python3-venv xz-utils
               python3 -m venv build/tools
               export PATH="$PWD/build/tools/bin:$PATH"
               python -m pip install -r requirements-build.txt
               python scripts/mpv/prepare.py --offline --target "$BUNDLE_TARGET"
               python scripts/mpv/prepare.py --check --offline --target "$BUNDLE_TARGET"
               python scripts/validate_dst.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --target "$BUNDLE_TARGET"
+              python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
               python scripts/release.py package --target "$BUNDLE_TARGET" --version "$BUNDLE_VERSION"
             '
       - name: Install native Windows toolchain
@@ -132,8 +134,8 @@ jobs:
           msystem: ${{ matrix.msystem }}
           update: true
           install: >-
-            make diffutils tar xz
-            ${{ matrix.mingw }}-toolchain
+            make diffutils git tar xz curl python
+            ${{ matrix.mingw }}-libxml2
             ${{ matrix.mingw }}-python
             ${{ matrix.mingw }}-ninja
             ${{ matrix.mingw }}-python-pip
@@ -141,11 +143,14 @@ jobs:
         if: startsWith(matrix.target, 'windows/')
         shell: msys2 {0}
         run: |
+          /usr/bin/python scripts/mpv/install_windows_toolchain.py --target "${{ matrix.target }}"
           python -m pip install -r requirements-build.txt
           python tests/probe_windows_link.py
+          python scripts/mpv/prepare.py --fetch-only --target "${{ matrix.target }}"
           python scripts/mpv/prepare.py --offline --target "${{ matrix.target }}"
           python scripts/mpv/prepare.py --check --offline --target "${{ matrix.target }}"
           python scripts/validate_dst.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --target "${{ matrix.target }}"
+          python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
           python scripts/release.py package --target "${{ matrix.target }}" --version "$BUNDLE_VERSION"
       - name: Build and package macOS universal bundle
         if: matrix.target == 'darwin/universal'
@@ -154,9 +159,11 @@ jobs:
           python3 -m venv build/tools
           source build/tools/bin/activate
           python -m pip install -r requirements-build.txt
+          python scripts/mpv/prepare.py --fetch-only --target darwin/universal
           python scripts/mpv/prepare.py --offline --target darwin/universal
           python scripts/mpv/prepare.py --check --offline --target darwin/universal
           python scripts/validate_dst.py --resources build/mpv-cache/prepared/darwin-universal/mpv --target darwin/universal
+          python scripts/mpv/smoke.py --resources build/mpv-cache/prepared/darwin-universal/mpv --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
           python scripts/release.py package --target darwin/universal --version "$BUNDLE_VERSION"
       - uses: actions/upload-artifact@v4
         with:

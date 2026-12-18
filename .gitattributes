@@ -1,2 +1,5 @@
 # 固定构建脚本字节，避免 Windows checkout 改写配方摘要。
 * text=auto eol=lf
+# 补丁的空上下文行保留一个前导空格。
+patches/*.patch -whitespace
+tests/fixtures/ac4/*.mp4 binary

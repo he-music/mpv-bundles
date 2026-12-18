@@ -15,7 +15,7 @@
     "harfbuzz": {"version": "12.3.0", "url": "https://github.com/harfbuzz/harfbuzz/releases/download/12.3.0/harfbuzz-12.3.0.tar.xz", "sha256": "8660ebd3c27d9407fc8433b5d172bafba5f0317cb0bb4339f28e5370c93d42b7", "root": "harfbuzz-12.3.0", "licenses": ["COPYING"]},
     "libass": {"version": "0.17.4", "url": "https://github.com/libass/libass/releases/download/0.17.4/libass-0.17.4.tar.xz", "sha256": "78f1179b838d025e9c26e8fef33f8092f65611444ffa1bfc0cfac6a33511a05a", "root": "libass-0.17.4", "licenses": ["COPYING"]},
     "libplacebo": {"version": "7.387.0", "url": "https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.387.0", "filename": "libplacebo-7.387.0.tar.gz", "sha256": "f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5", "root": "libplacebo-7.387.0", "licenses": ["LICENSE"]},
-    "ffmpeg": {"version": "8.0.1", "url": "https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz", "sha256": "05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41", "root": "ffmpeg-8.0.1", "licenses": ["COPYING.LGPLv2.1", "LICENSE.md"]},
+    "ffmpeg": {"version": "9.1", "url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz", "sha256": "1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433", "root": "ffmpeg-9.1", "licenses": ["COPYING.LGPLv2.1", "LICENSE.md"]},
     "mpv": {"version": "0.42.0", "url": "https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.42.0", "filename": "mpv-0.42.0.tar.gz", "sha256": "bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd", "root": "mpv-0.42.0", "licenses": ["LICENSE.LGPL", "Copyright"]}
   }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""用临时合成音频和可选只读 DST 样本验证真实 libmpv；始终使用空音频输出。"""
+"""用空输出验证解码和播放控制，并可选写入临时 PCM 测量均衡器。"""
 import argparse
 import ctypes
 import json
@@ -50,7 +50,7 @@ def samples(directory):
     return [wav, directory / "synthetic.dsf", directory / "synthetic.dff"]
 
 
-def exercise(resources, dst_sample=None):
+def load_api(resources):
     names = {"darwin": "libmpv.2.dylib", "linux": "libmpv.so.2", "win32": "libmpv-2.dll"}
     library = (resources / names[sys.platform]).resolve(strict=True)
     api = ctypes.CDLL(str(library), winmode=0x900) if sys.platform == "win32" else ctypes.CDLL(str(library))
@@ -70,13 +70,20 @@ def exercise(resources, dst_sample=None):
     api.mpv_wait_event.argtypes = [ctypes.c_void_p, ctypes.c_double]
     api.mpv_wait_event.restype = ctypes.POINTER(NativeEvent)
     api.mpv_terminate_destroy.argtypes = [ctypes.c_void_p]
+    return api
+
+
+def check(code):
+    if code < 0:
+        raise RuntimeError(f"libmpv call failed: {code}")
+
+
+def exercise(resources, dst_sample=None, ac4_mp4=()):
+    api = load_api(resources)
+    version = api.mpv_client_api_version()
     handle = api.mpv_create()
     if not handle:
         raise RuntimeError("mpv_create failed")
-
-    def check(code):
-        if code < 0:
-            raise RuntimeError(f"libmpv call failed: {code}")
 
     def option(key, value):
         check(api.mpv_set_option_string(handle, key.encode(), value.encode()))
@@ -137,10 +144,11 @@ def exercise(resources, dst_sample=None):
         check(api.mpv_initialize(handle))
         evidence.update(mpvVersion=text("mpv-version"), ffmpegVersion=text("ffmpeg-version"))
         with tempfile.TemporaryDirectory(prefix="mpv-bundle-smoke-") as temporary:
-            files = [(file, False) for file in samples(Path(temporary))]
+            files = [(file, None) for file in samples(Path(temporary))]
             if dst_sample is not None:
-                files.append((Path(dst_sample).resolve(strict=True), True))
-            for sample, is_dst in files:
+                files.append((Path(dst_sample).resolve(strict=True), "dst"))
+            files.extend((Path(file).resolve(strict=True), "ac4") for file in ac4_mp4)
+            for sample, expected_codec in files:
                 drain()
                 prop("pause", "yes")
                 command("loadfile", str(sample))
@@ -152,8 +160,8 @@ def exercise(resources, dst_sample=None):
                     time.sleep(0.01)
                 wait_for(lambda: bool(text("audio-codec-name")), "audio codec")
                 codec = text("audio-codec-name")
-                if is_dst and codec != "dst":
-                    raise RuntimeError(f"explicit DST sample selected codec {codec!r}")
+                if expected_codec and codec != expected_codec:
+                    raise RuntimeError(f"expected {expected_codec}, selected codec {codec!r}")
                 prop("pause", "no")
                 wait_for(lambda: (number("time-pos") or 0) > 0.25, "playback progress")
                 prop("pause", "yes")
@@ -164,13 +172,16 @@ def exercise(resources, dst_sample=None):
                 if paused is None or abs((number("time-pos") or 0) - paused) > 0.1:
                     raise RuntimeError("paused playback clock did not stop")
                 command("seek", "1.5", "absolute+exact")
-                wait_for(lambda: abs((number("time-pos") or 0) - 1.5) < 0.15, "seek")
+                try:
+                    wait_for(lambda: abs((number("time-pos") or 0) - 1.5) < 0.15, "seek")
+                except TimeoutError as exc:
+                    raise RuntimeError(f"{sample.name} codec={codec} pos={number('time-pos')} seeking={text('seeking')}") from exc
                 prop("pause", "no")
                 wait_for(lambda: (number("time-pos") or 0) > 1.75, "resume after seek")
                 item = {"format": sample.suffix, "codec": codec, "timePos": number("time-pos"),
-                        "dstRequired": is_dst, "pause": True, "seek": True, "resume": True}
+                        "dstRequired": expected_codec == "dst", "pause": True, "seek": True, "resume": True}
                 evidence["samples"].append(item)
-                if is_dst:
+                if expected_codec == "dst":
                     evidence["dstRegression"].update(codec=codec, status="passed")
                 command("stop")
                 wait_for(lambda: text("idle-active") == "yes", "stop")
@@ -182,13 +193,70 @@ def exercise(resources, dst_sample=None):
     return evidence
 
 
+def measure_equalizer(resources):
+    api = load_api(resources)
+
+    def power(source, output, graph):
+        handle = api.mpv_create()
+        if not handle:
+            raise RuntimeError("mpv_create failed")
+        try:
+            for key, value in {"config": "no", "load-scripts": "no", "video": "no",
+                               "terminal": "no", "ao": "pcm", "ao-pcm-file": str(output),
+                               "ao-pcm-waveheader": "no", "audio-format": "s16",
+                               "audio-samplerate": "48000"}.items():
+                check(api.mpv_set_option_string(handle, key.encode(), value.encode()))
+            check(api.mpv_initialize(handle))
+            check(api.mpv_set_property_string(handle, b"af", graph))
+            args = (ctypes.c_char_p * 3)(b"loadfile", str(source).encode(), None)
+            check(api.mpv_command(handle, args))
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                event = api.mpv_wait_event(handle, 0.05).contents
+                check(event.error)
+                if event.event_id == 7 and event.data:
+                    ended = ctypes.cast(event.data, ctypes.POINTER(EndFile)).contents
+                    if ended.reason != 0 or ended.error < 0:
+                        raise RuntimeError(f"PCM render failed: {ended.reason}/{ended.error}")
+                    break
+            else:
+                raise TimeoutError("PCM render timed out")
+        finally:
+            api.mpv_terminate_destroy(handle)
+        pcm = output.read_bytes()
+        if len(pcm) < 48000 or len(pcm) % 2:
+            raise RuntimeError(f"unexpected PCM length: {len(pcm)}")
+        window = pcm[(len(pcm) // 4) & ~1:(len(pcm) * 3 // 4) & ~1]
+        return sum(sample * sample for (sample,) in struct.iter_unpack("<h", window)) / (len(window) // 2)
+
+    with tempfile.TemporaryDirectory(prefix="mpv-equalizer-") as temporary:
+        directory = Path(temporary)
+        tone = directory / "tone.wav"
+        with wave.open(str(tone), "wb") as stream:
+            stream.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            stream.writeframes(b"".join(struct.pack("<h", round(2000 * math.sin(i * math.tau / 48)))
+                                       for i in range(48000)))
+        flat = power(tone, directory / "flat.pcm", b"")
+        boost = power(tone, directory / "boost.pcm",
+                      b"lavfi=[equalizer=f=1000:t=q:w=1.4142135623730951:g=6,"
+                      b"alimiter=limit=0.98:level=false:latency=true]")
+        measured = 10 * math.log10(boost / flat)
+        if abs(measured - 6) >= 0.05:
+            raise RuntimeError(f"expected +6 dB, measured {measured:.3f} dB")
+        return {"frequencyHz": 1000, "targetDb": 6, "measuredDb": measured}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--resources", required=True, type=Path)
     parser.add_argument("--dst-sample", type=Path, help="只读验证显式提供的 DST 压缩 DFF")
+    parser.add_argument("--ac4-mp4", type=Path, action="append", default=[])
+    parser.add_argument("--verify-equalizer", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    result = exercise(args.resources, args.dst_sample)
+    result = exercise(args.resources, args.dst_sample, args.ac4_mp4)
+    if args.verify_equalizer:
+        result["equalizer"] = measure_equalizer(args.resources)
     output = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
