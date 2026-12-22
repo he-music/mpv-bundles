@@ -165,10 +165,11 @@ def recipe_digest():
     value = hashlib.sha256()
     for file in (LOCK, Path(__file__), Path(__file__).with_name('smoke.py'), Path(__file__).with_name('build.py'), Path(__file__).with_name('audit_linux.py'), Path(__file__).with_name('pe.py'), Path(__file__).with_name('windows_runtime.py'), Path(__file__).with_name('windows-runtimes.lock.json'), ROOT / 'requirements-build.txt', ROOT / 'LICENSES.md', ROOT / 'LICENSE'):
         value.update(file.read_bytes())
-    for file in sorted((ROOT / 'patches').rglob('*')):
-        if file.is_file():
-            value.update(file.relative_to(ROOT).as_posix().encode())
-            value.update(file.read_bytes())
+    patch_dir = ROOT / 'patches'
+    names = sorted(file.relative_to(ROOT).as_posix() for file in patch_dir.rglob('*') if file.is_file())
+    for name in names:
+        value.update(name.encode())
+        value.update((ROOT / name).read_bytes())
     return value.hexdigest()
 
 

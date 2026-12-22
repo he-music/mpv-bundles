@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch as mock_patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/mpv'))
@@ -13,6 +14,18 @@ import smoke
 
 
 class RecipeTests(unittest.TestCase):
+    def test_recipe_digest_ignores_host_path_sort_order(self):
+        def compare(left, right):
+            return left.as_posix() < right.as_posix()
+
+        def compare_case_insensitive(left, right):
+            return left.as_posix().casefold() < right.as_posix().casefold()
+
+        with mock_patch.object(Path, '__lt__', compare):
+            expected = prepare.recipe_digest()
+        with mock_patch.object(Path, '__lt__', compare_case_insensitive):
+            self.assertEqual(prepare.recipe_digest(), expected)
+
     def test_archive_patch_applies_inside_repo(self):
         with tempfile.TemporaryDirectory() as work:
             checkout = Path(work)

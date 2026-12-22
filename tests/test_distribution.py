@@ -36,8 +36,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertCountEqual([row["asset"] for row in mobile_rows],
                               [target.replace("/", "-") for target in mobile.TARGETS])
         self.assertEqual(flow["jobs"]["package-mobile"]["needs"], ["validate", "build-mobile"])
+        verify = flow["jobs"]["verify-release"]
+        self.assertEqual(verify["needs"], ["validate", "build", "package-mobile"])
+        self.assertNotIn("if", verify)
+        self.assertNotIn("permissions", verify)
         release = flow["jobs"]["release-draft"]
-        self.assertEqual(release["needs"], ["validate", "build", "package-mobile"])
+        self.assertEqual(release["needs"], ["validate", "verify-release"])
         self.assertEqual(release["permissions"], {"contents": "write"})
         self.assertIn("inputs.create_release", release["if"])
 
