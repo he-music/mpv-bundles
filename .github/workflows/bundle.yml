@@ -226,7 +226,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkgconf nasm
           ndk_version=$(python -c 'import json; print(json.load(open("scripts/mpv/mobile.lock.json"))["androidNDK"])')
-          sdkmanager "ndk;$ndk_version"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;$ndk_version"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
       - name: Set up Apple build tools
         if: runner.os == 'macOS'

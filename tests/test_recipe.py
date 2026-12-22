@@ -13,6 +13,20 @@ import smoke
 
 
 class RecipeTests(unittest.TestCase):
+    def test_archive_patch_applies_inside_repo(self):
+        with tempfile.TemporaryDirectory() as work:
+            checkout = Path(work)
+            prepare.run(['git', 'init', '--quiet'], cwd=checkout)
+            source = checkout / 'build' / 'source'
+            source.mkdir(parents=True)
+            original = source / 'sample.txt'
+            original.write_bytes(b'old\n')
+            patch = checkout / 'sample.patch'
+            patch.write_bytes(b'diff --git a/sample.txt b/sample.txt\n'
+                              b'--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-old\n+new\n')
+            prepare.apply_archive_patch(source, patch)
+            self.assertEqual(original.read_bytes(), b'new\n')
+
     def test_windows_toolchain_matches_runtime_source_lock(self):
         policy = json.loads(install_windows_toolchain.POLICY.read_text())
         for arch, msystem, triplet in [('amd64', 'CLANG64', 'x86_64'), ('arm64', 'CLANGARM64', 'aarch64')]:

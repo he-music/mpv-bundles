@@ -55,6 +55,13 @@ def run(args, cwd=None, env=None, capture=False):
     return result.stdout or ''
 
 
+def apply_archive_patch(source, patch):
+    # Do not discover the enclosing checkout: git apply otherwise silently skips paths.
+    command = ['git', '--git-dir=.git', 'apply']
+    run([*command, '--check', patch], cwd=source)
+    run([*command, patch], cwd=source)
+
+
 def atomic_json(file, value):
     file = Path(file); file.parent.mkdir(parents=True, exist_ok=True); temporary = file.with_suffix(file.suffix + '.partial')
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'); temporary.replace(file)

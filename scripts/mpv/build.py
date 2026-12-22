@@ -21,9 +21,7 @@ def apply_r29_patches(sources):
         patch = R29_DIR / entry['file']
         if p.digest(patch) != entry['sha256']:
             raise ValueError(f'Unexpected r29 patch digest: {patch.name}')
-        source = sources[entry['component']]
-        p.run(['git', 'apply', '--check', patch], cwd=source)
-        p.run(['git', 'apply', patch], cwd=source)
+        p.apply_archive_patch(sources[entry['component']], patch)
     return baseline
 
 
@@ -31,8 +29,7 @@ def apply_source_patches(sources):
     patch = p.ROOT / 'patches' / AC4_PATCH
     if p.digest(patch) != AC4_PATCH_SHA256:
         raise ValueError('Unexpected AC-4 patch digest')
-    p.run(['git', 'apply', '--check', patch], cwd=sources['ffmpeg'])
-    p.run(['git', 'apply', patch], cwd=sources['ffmpeg'])
+    p.apply_archive_patch(sources['ffmpeg'], patch)
     return apply_r29_patches(sources)
 
 # FFmpeg names compressed DSDIFF audio decoder dst; keep this explicit regression contract.

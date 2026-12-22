@@ -60,9 +60,7 @@ def checked_patch(lock, name):
 
 
 def apply_patch(lock, name, source):
-    patch = checked_patch(lock, name)
-    p.run(['git', 'apply', '--check', patch], cwd=source)
-    p.run(['git', 'apply', patch], cwd=source)
+    p.apply_archive_patch(source, checked_patch(lock, name))
 
 
 def android_notice(ndk, output, lock):
