@@ -2,4 +2,8 @@
 * text=auto eol=lf
 # 补丁的空上下文行保留一个前导空格。
 patches/*.patch -whitespace
+patches/r29/*.patch -whitespace
+patches/mobile/*.patch -whitespace
+# 保留上游许可证原样。
+patches/mobile/MPL-2.0.txt -whitespace
 tests/fixtures/ac4/*.mp4 binary

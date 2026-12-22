@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts/mpv"))
 import prepare
+import mobile
 import release
 
 
@@ -30,8 +31,13 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(row["msystem"], ("CLANG64", "CLANGARM64"))
         self.assertEqual(set(flow["on"]), {"workflow_dispatch", "push", "pull_request"})
         self.assertEqual(flow["permissions"], {"contents": "read"})
+        mobile_rows = flow["jobs"]["build-mobile"]["strategy"]["matrix"]["include"]
+        self.assertCountEqual([row["target"] for row in mobile_rows], mobile.TARGETS)
+        self.assertCountEqual([row["asset"] for row in mobile_rows],
+                              [target.replace("/", "-") for target in mobile.TARGETS])
+        self.assertEqual(flow["jobs"]["package-mobile"]["needs"], ["validate", "build-mobile"])
         release = flow["jobs"]["release-draft"]
-        self.assertEqual(release["needs"], ["validate", "build"])
+        self.assertEqual(release["needs"], ["validate", "build", "package-mobile"])
         self.assertEqual(release["permissions"], {"contents": "write"})
         self.assertIn("inputs.create_release", release["if"])
 

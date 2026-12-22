@@ -1,0 +1,187 @@
+diff --git a/libavformat/Makefile b/libavformat/Makefile
+index 6c3fa87..5b87f6b 100644
+--- a/libavformat/Makefile
++++ b/libavformat/Makefile
+@@ -730,6 +730,8 @@ TLS-OBJS-$(CONFIG_GNUTLS)                += tls_gnutls.o
+ TLS-OBJS-$(CONFIG_LIBTLS)                += tls_libtls.o
+ TLS-OBJS-$(CONFIG_MBEDTLS)               += tls_mbedtls.o
+ TLS-OBJS-$(CONFIG_OPENSSL)               += tls_openssl.o
++# MAK_EMBED_CACERT_V1
++OBJS-$(CONFIG_OPENSSL)                   += ca_bundle_data.o ca_bundle_loader.o
+ TLS-OBJS-$(CONFIG_SECURETRANSPORT)       += tls_securetransport.o
+ TLS-OBJS-$(CONFIG_SCHANNEL)              += tls_schannel.o
+ OBJS-$(CONFIG_TLS_PROTOCOL)              += tls.o $(TLS-OBJS-yes)
+diff --git a/libavformat/ca_bundle.h b/libavformat/ca_bundle.h
+new file mode 100644
+index 0000000..640bf3a
+--- /dev/null
++++ b/libavformat/ca_bundle.h
+@@ -0,0 +1,21 @@
++/* Copyright © 2026 & onwards, Alessandro Di Ronza <ales.drnz@gmail.com>.
++ * All rights reserved.
++ * Use of this source code is governed by BSD 3-Clause license that can be
++ * found in the LICENSE file. */
++
++#ifndef AVFORMAT_CA_BUNDLE_H
++#define AVFORMAT_CA_BUNDLE_H
++
++#include <openssl/ssl.h>
++
++/* The CA root bundle (Mozilla set, PEM bytes) compiled into the binary.
++ * Defined in ca_bundle_data.c, which the build generates from cacert.pem. */
++extern const unsigned char ff_ca_bundle_pem[];
++extern const unsigned int  ff_ca_bundle_pem_len;
++
++/* Load the compiled-in CA roots into ctx's verification store. Returns 0 if
++ * at least one certificate was added, a negative value otherwise. Roots
++ * already present in the store are skipped silently. */
++int ff_load_embedded_ca(SSL_CTX *ctx);
++
++#endif /* AVFORMAT_CA_BUNDLE_H */
+diff --git a/libavformat/ca_bundle_loader.c b/libavformat/ca_bundle_loader.c
+new file mode 100644
+index 0000000..631ffe7
+--- /dev/null
++++ b/libavformat/ca_bundle_loader.c
+@@ -0,0 +1,41 @@
++/* Copyright © 2026 & onwards, Alessandro Di Ronza <ales.drnz@gmail.com>.
++ * All rights reserved.
++ * Use of this source code is governed by BSD 3-Clause license that can be
++ * found in the LICENSE file. */
++
++#include "ca_bundle.h"
++
++#include <openssl/bio.h>
++#include <openssl/err.h>
++#include <openssl/pem.h>
++#include <openssl/x509.h>
++
++int ff_load_embedded_ca(SSL_CTX *ctx)
++{
++    BIO *mem;
++    X509_STORE *store;
++    X509 *x;
++    int n = 0;
++
++    if (!ctx)
++        return -1;
++    store = SSL_CTX_get_cert_store(ctx);
++    mem   = BIO_new_mem_buf(ff_ca_bundle_pem, (int)ff_ca_bundle_pem_len);
++    if (!store || !mem) {
++        if (mem)
++            BIO_free(mem);
++        return -1;
++    }
++
++    /* PEM_read_bio_X509 advances the BIO across the concatenated roots. */
++    while ((x = PEM_read_bio_X509(mem, NULL, NULL, NULL))) {
++        /* A duplicate add fails harmlessly — the root is already trusted. */
++        if (X509_STORE_add_cert(store, x) == 1)
++            n++;
++        X509_free(x); /* the store holds its own reference */
++    }
++    /* The terminating read leaves a benign PEM_R_NO_START_LINE on the queue. */
++    ERR_clear_error();
++    BIO_free(mem);
++    return n > 0 ? 0 : -1;
++}
+diff --git a/libavformat/rtsp.c b/libavformat/rtsp.c
+index d455438..b787839 100644
+--- a/libavformat/rtsp.c
++++ b/libavformat/rtsp.c
+@@ -157,6 +157,8 @@ static int copy_tls_opts_dict(RTSPState *rt, AVDictionary **dict)
+ {
+     ERR_RET(av_dict_set_int(dict, "tls_verify", rt->tls_opts.verify, 0));
+     ERR_RET(av_dict_set(dict, "ca_file", rt->tls_opts.ca_file, 0));
++    /* MAK_TLS_EXTRA_CA_V1 */
++    ERR_RET(av_dict_set(dict, "ca_extra_file", rt->tls_opts.ca_extra_file, 0));
+     ERR_RET(av_dict_set(dict, "cert_file", rt->tls_opts.cert_file, 0));
+     ERR_RET(av_dict_set(dict, "key_file", rt->tls_opts.key_file, 0));
+     ERR_RET(av_dict_set(dict, "verifyhost", rt->tls_opts.host, 0));
+diff --git a/libavformat/rtsp.h b/libavformat/rtsp.h
+index a235fc8..2b179c3 100644
+--- a/libavformat/rtsp.h
++++ b/libavformat/rtsp.h
+@@ -458,6 +458,7 @@ typedef struct RTSPState {
+      */
+     struct {
+         char *ca_file;
++        char *ca_extra_file; /* MAK_TLS_EXTRA_CA_V1 */
+         int verify;
+         char *cert_file;
+         char *key_file;
+diff --git a/libavformat/tls.h b/libavformat/tls.h
+index 570c245..4d04ead 100644
+--- a/libavformat/tls.h
++++ b/libavformat/tls.h
+@@ -56,6 +56,8 @@
+ typedef struct TLSShared {
+     const AVClass *class;
+     char *ca_file;
++    /* MAK_TLS_EXTRA_CA_V1: trusted on top of the roots in use. */
++    char *ca_extra_file;
+     int verify;
+     char *cert_file;
+     char *key_file;
+@@ -90,6 +92,7 @@ typedef struct TLSShared {
+ #define FF_TLS_CLIENT_OPTIONS(pstruct, options_field) \
+     {"ca_file",    "Certificate Authority database file", offsetof(pstruct, options_field . ca_file),   AV_OPT_TYPE_STRING, .flags = TLS_OPTFL }, \
+     {"cafile",     "Certificate Authority database file", offsetof(pstruct, options_field . ca_file),   AV_OPT_TYPE_STRING, .flags = TLS_OPTFL }, \
++    {"ca_extra_file", "Certificates trusted on top of the default roots (MAK_TLS_EXTRA_CA_V1)", offsetof(pstruct, options_field . ca_extra_file), AV_OPT_TYPE_STRING, .flags = TLS_OPTFL }, \
+     {"tls_verify", "Verify the peer certificate",         offsetof(pstruct, options_field . verify),    AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, .flags = TLS_OPTFL }, \
+     {"verify",     "Verify the peer certificate",         offsetof(pstruct, options_field . verify),    AV_OPT_TYPE_BOOL, { .i64 = 1 }, 0, 1, .flags = TLS_OPTFL }, \
+     {"cert_file",  "Certificate file",                    offsetof(pstruct, options_field . cert_file), AV_OPT_TYPE_STRING, .flags = TLS_OPTFL }, \
+diff --git a/libavformat/tls_openssl.c b/libavformat/tls_openssl.c
+index 0075288..fc46f7b 100644
+--- a/libavformat/tls_openssl.c
++++ b/libavformat/tls_openssl.c
+@@ -34,6 +34,7 @@
+ #include <openssl/ssl.h>
+ #include <openssl/err.h>
+ #include <openssl/x509v3.h>
++#include "ca_bundle.h" /* MAK_EMBED_CACERT_V1 */
+ #if HAVE_SYS_TIME_H
+ #include <sys/time.h>
+ #endif
+@@ -710,15 +711,21 @@ static av_cold int openssl_init_ca_key_cert(URLContext *h)
+     EVP_PKEY *pkey = NULL;
+     X509 *cert = NULL;
+     /* setup ca, private key, certificate */
+-    if (s->ca_file) {
++    /* MAK_EMBED_CACERT_V1: an empty ca_file means "use the embedded roots",
++     * not "load a file named ''", so treat "" as unset. */
++    if (s->ca_file && s->ca_file[0]) {
+         if (!SSL_CTX_load_verify_locations(c->ctx, s->ca_file, NULL))
+             av_log(h, AV_LOG_ERROR, "SSL_CTX_load_verify_locations %s\n", openssl_get_error(c));
+-    } else {
+-        if (!SSL_CTX_set_default_verify_paths(c->ctx)) {
+-            // Only log the failure but do not error out, as this is not fatal
+-            av_log(h, AV_LOG_WARNING, "Failure setting default verify locations: %s\n",
++    } else if (s->verify) {
++        /* MAK_EMBED_CACERT_VERIFY: the roots decide something only when
++         * the peer is verified. With tls_verify off, parsing them cost
++         * every handshake milliseconds of CPU for nothing. */
++        if (ff_load_embedded_ca(c->ctx) < 0)
++            av_log(h, AV_LOG_WARNING, "Failed to load embedded CA bundle\n");
++        /* Also honour any OS trust store the platform happens to expose. */
++        if (!SSL_CTX_set_default_verify_paths(c->ctx))
++            av_log(h, AV_LOG_VERBOSE, "No system verify locations: %s\n",
+                 openssl_get_error(c));
+-        }
+     }
+ 
+     if (s->cert_file) {
+@@ -822,6 +829,13 @@ static int tls_open(URLContext *h, const char *uri, int flags, AVDictionary **op
+     }
+     ret = openssl_init_ca_key_cert(h);
+     if (ret < 0) goto fail;
++    /* MAK_TLS_EXTRA_CA_V1: ca_extra_file joins the roots loaded above,
++     * where ca_file replaces them. Read only when the peer is
++     * verified, as the roots are. */
++    if (s->verify && s->ca_extra_file && s->ca_extra_file[0] &&
++        !SSL_CTX_load_verify_locations(c->ctx, s->ca_extra_file, NULL))
++        av_log(h, AV_LOG_ERROR, "ca_extra_file %s: %s\n",
++               s->ca_extra_file, openssl_get_error(c));
+ 
+     if (s->verify)
+         SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER|SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);

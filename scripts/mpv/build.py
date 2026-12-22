@@ -12,6 +12,28 @@ import prepare as p
 
 AC4_PATCH = 'ffmpeg-9.1-ac4-experimental-decoder.patch'
 AC4_PATCH_SHA256 = '352fe448308552fd1becde00c02bedcf0cdd0bd4aa69be2786bbe2723d355997'
+R29_DIR = p.ROOT / 'patches/r29'
+
+
+def apply_r29_patches(sources):
+    baseline = json.loads((R29_DIR / 'upstream.json').read_text(encoding='utf-8'))
+    for entry in baseline['patches']:
+        patch = R29_DIR / entry['file']
+        if p.digest(patch) != entry['sha256']:
+            raise ValueError(f'Unexpected r29 patch digest: {patch.name}')
+        source = sources[entry['component']]
+        p.run(['git', 'apply', '--check', patch], cwd=source)
+        p.run(['git', 'apply', patch], cwd=source)
+    return baseline
+
+
+def apply_source_patches(sources):
+    patch = p.ROOT / 'patches' / AC4_PATCH
+    if p.digest(patch) != AC4_PATCH_SHA256:
+        raise ValueError('Unexpected AC-4 patch digest')
+    p.run(['git', 'apply', '--check', patch], cwd=sources['ffmpeg'])
+    p.run(['git', 'apply', patch], cwd=sources['ffmpeg'])
+    return apply_r29_patches(sources)
 
 # FFmpeg names compressed DSDIFF audio decoder dst; keep this explicit regression contract.
 AUDIO_DECODERS = (
@@ -26,12 +48,12 @@ AUDIO_DECODERS = (
 AUDIO_FILTERS = (
     'acompressor,acontrast,acrusher,adeclick,adeclip,adecorrelate,'
     'adelay,adenorm,aderivative,adrc,adynamicequalizer,adynamicsmooth,aecho,aemphasis,'
-    'aeval,aexciter,afade,afftdn,afftfilt,aformat,afreqshift,afwtdn,agate,aiir,aintegral,'
-    'alimiter,allpass,anequalizer,anlmdn,anull,apad,aphaser,aphaseshift,apsyclip,apulsator,'
-    'aresample,arnndn,asetrate,asoftclip,asubboost,asubcut,asupercut,asuperpass,asuperstop,'
+    'aeval,aexciter,afade,afftdn,afftfilt,afir,aformat,afreqshift,afwtdn,agate,aiir,aintegral,'
+    'alimiter,allpass,amix,amovie,anequalizer,anlmdn,anull,apad,aphaser,aphaseshift,apsyclip,apulsator,'
+    'aresample,arnndn,asetrate,asoftclip,asplit,asubboost,asubcut,asupercut,asuperpass,asuperstop,'
     'atempo,atilt,bandpass,bandreject,bass,biquad,channelmap,chorus,compand,'
     'compensationdelay,crossfeed,crystalizer,dcshift,deesser,dialoguenhance,drmeter,'
-    'dynaudnorm,earwax,ebur128,equalizer,extrastereo,firequalizer,flanger,haas,hdcd,highpass,'
+    'dynaudnorm,earwax,ebur128,equalizer,extrastereo,firequalizer,flanger,haas,hdcd,headphone,highpass,'
     'highshelf,loudnorm,lowpass,lowshelf,mcompand,pan,silenceremove,speechnorm,stereotools,'
     'stereowiden,superequalizer,surround,tiltshelf,treble,tremolo,vibrato,virtualbass,volume'
 ).split(',')
@@ -62,7 +84,7 @@ def apply_coreaudio_fix(source):
 
 
 def ffmpeg_options(prefix, cflags, ldflags, system):
-    protocols = BASE_PROTOCOLS + (['https', 'tls'] if system == 'darwin' else [])
+    protocols = BASE_PROTOCOLS + (['https', 'tls'] if system in ('darwin', 'ios', 'android') else [])
     options = [
         f'--prefix={prefix}', f'--libdir={prefix / "lib"}', '--enable-static', '--disable-shared',
         '--enable-pic', '--disable-autodetect', '--disable-gpl', '--disable-nonfree',
@@ -77,6 +99,10 @@ def ffmpeg_options(prefix, cflags, ldflags, system):
     ]
     if system == 'darwin':
         options += ['--enable-securetransport', '--enable-libxml2', '--enable-small', '--enable-lto=thin']
+    elif system == 'ios':
+        options += ['--enable-securetransport', '--enable-libxml2', '--enable-small']
+    elif system == 'android':
+        options += ['--enable-openssl', '--enable-libxml2', '--enable-jni', '--enable-small']
     return options
 
 
@@ -88,10 +114,12 @@ def validate_ffmpeg_config(source, system):
     required.update({f'{name.upper()}_FILTER': '1' for name in AUDIO_FILTERS})
     required.update({f'{name.upper()}_PROTOCOL': '1' for name in BASE_PROTOCOLS})
     required.update(IFF_DEMUXER='1', HLS_DEMUXER='1', GPL='0', NONFREE='0')
-    network = '1' if system == 'darwin' else '0'
+    network = '1' if system in ('darwin', 'ios', 'android') else '0'
     required.update(HTTPS_PROTOCOL=network, TLS_PROTOCOL=network, DASH_DEMUXER=network)
-    if system == 'darwin':
+    if system in ('darwin', 'ios'):
         required.update(SECURETRANSPORT='1', LIBXML2='1', SMALL='1')
+    elif system == 'android':
+        required.update(OPENSSL='1', LIBXML2='1', JNI='1', SMALL='1')
     invalid = [f'CONFIG_{name}={value} (got {defines.get(name, "missing")})'
                for name, value in required.items() if defines.get(name) != value]
     if invalid:
@@ -111,8 +139,9 @@ def darwin_sdk_libxml2(sdk, pkgconfig):
 
 
 def apply_darwin_mpv_exports(source):
-    exports = sorted({f'_{name}' for header in (source / 'include/mpv').glob('*.h')
-                      for name in re.findall(r'^MPV_EXPORT\s+[^\n(]*\b(mpv_\w+)\(',
+    headers = [*(source / 'include/mpv').glob('*.h'), *source.glob('stream/mak_pcm.h')]
+    exports = sorted({f'_{name}' for header in headers
+                      for name in re.findall(r'^MPV_EXPORT\s+[^\n(]*\b((?:mpv|mak_pcm)_\w+)\(',
                                              header.read_text(encoding='utf-8'), re.M)})
     if not exports:
         raise ValueError('No public libmpv symbols found in pinned headers')
@@ -154,6 +183,8 @@ def materials(output, sources, archives, lock):
     shutil.copy2(p.ROOT / 'LICENSE', output / 'rebuild/LICENSE')
     patches = output / 'rebuild/patches'; patches.mkdir()
     shutil.copy2(p.ROOT / 'patches' / AC4_PATCH, patches / AC4_PATCH)
+    shutil.copytree(R29_DIR, patches / R29_DIR.name)
+    shutil.copy2(R29_DIR / 'LICENSE', output / 'licenses/libmpv-scripts-BSD-3-Clause.txt')
     shutil.copy2(p.ROOT / 'LICENSES.md', output / 'licenses/NOTICES.md')
     if p.host()[0] == 'windows':
         mingw = os.environ.get('MINGW_PREFIX')
@@ -174,10 +205,7 @@ def source_build(target, stage, cache, lock, offline, jobs):
         if not shutil.which(tool): raise ValueError(f'Missing build tool: {tool}')
     archives = {name: p.fetch(entry, cache, offline) for name, entry in lock['sources'].items()}
     work = stage / 'work'; sources = {name: p.extract(file, work / name, lock['sources'][name]['root']) for name, file in archives.items()}
-    patch = p.ROOT / 'patches' / AC4_PATCH
-    if p.digest(patch) != AC4_PATCH_SHA256: raise ValueError('Unexpected AC-4 patch digest')
-    p.run(['git', 'apply', '--check', patch], cwd=sources['ffmpeg'])
-    p.run(['git', 'apply', patch], cwd=sources['ffmpeg'])
+    baseline = apply_source_patches(sources)
     prefix = (stage / 'prefix').resolve(); prefix.mkdir()
     env = dict(os.environ, PKG_CONFIG_PATH='', PKG_CONFIG_LIBDIR=(prefix / 'lib/pkgconfig').as_posix(), CFLAGS='-O2 -fPIC', CXXFLAGS='-O2 -fPIC', LDFLAGS='', SOURCE_DATE_EPOCH='1793836800')
     cross_options, ffmpeg_cross = [], []
@@ -284,6 +312,7 @@ def source_build(target, stage, cache, lock, offline, jobs):
     else: toolchain['systemPackages'] = p.run(['dpkg-query', '-W', '-f=${Package}=${Version}\\n', 'libc6', 'libpulse0', 'libstdc++6'], capture=True)
     p.atomic_json(config_dir / 'toolchain.json', toolchain); shutil.copy2(ffmpeg / 'config.h', config_dir / 'ffmpeg-config.h'); shutil.copy2(ffmpeg / 'config_components.h', config_dir / 'ffmpeg-config_components.h'); shutil.copy2(ffmpeg / 'ffbuild/config.mak', config_dir / 'ffmpeg-config.mak'); p.atomic_json(config_dir / 'commands.json', commands); p.atomic_json(config_dir / 'mpv-source-adjustments.json', adjustments)
     p.atomic_json(output / 'build-info.json', {'target': target, 'host': platform.platform(), 'commit': os.environ.get('GITHUB_SHA', 'local'), 'repository': os.environ.get('GITHUB_REPOSITORY', 'he-music/mpv-bundles'), 'runID': os.environ.get('GITHUB_RUN_ID', 'local'), 'audioOnly': True, 'scripts': 'supported; automatic loading disabled by consumers', 'dstDecoder': True})
+    p.atomic_json(config_dir / 'libmpv-compatibility.json', baseline)
     runtime_details = {}
     if system == 'windows':
         from windows_runtime import capture_link_evidence, complete_materials

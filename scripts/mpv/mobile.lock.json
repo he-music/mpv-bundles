@@ -1,0 +1,25 @@
+{
+  "androidAPI": 24,
+  "androidNDK": "28.2.13676358",
+  "iOSDeploymentTarget": "15.0",
+  "sources": {
+    "libxml2": {
+      "root": "libxml2-2.15.4",
+      "url": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz",
+      "sha256": "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821",
+      "licenses": ["Copyright"]
+    },
+    "openssl": {
+      "root": "openssl-4.1.0",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-4.1.0/openssl-4.1.0.tar.gz",
+      "sha256": "50c17baf54cb008f6ce42d50deb4b28050a1aad711636cabd4b241c7e90cc2fd",
+      "licenses": ["LICENSE.txt"]
+    }
+  },
+  "patches": {
+    "android.patch": "5375854d530874fbe152251e9e5b690b329623102cd2642b1877b3d27e4bd53b",
+    "ios.patch": "3fd8bb62d8bdbfc6ba56bc105e78e2629b02427c67ba2578a252643962ba7d17",
+    "ffmpeg-android-tls.patch": "770140fb606b1428c4053b9c3ba9ea3d590fd6ba048d249ba73e21582c5b86d4",
+    "cacert.pem": "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285"
+  }
+}

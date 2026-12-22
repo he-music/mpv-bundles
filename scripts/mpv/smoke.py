@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """用空输出验证解码和播放控制，并可选写入临时 PCM 测量均衡器。"""
 import argparse
+from contextlib import ExitStack
 import ctypes
 import json
 import math
@@ -20,6 +21,40 @@ class NativeEvent(ctypes.Structure):
 
 class EndFile(ctypes.Structure):
     _fields_ = [("reason", ctypes.c_int), ("error", ctypes.c_int)]
+
+
+class MpvNode(ctypes.Structure):
+    pass
+
+
+class MpvNodeList(ctypes.Structure):
+    _fields_ = [("num", ctypes.c_int), ("values", ctypes.POINTER(MpvNode)),
+                ("keys", ctypes.POINTER(ctypes.c_char_p))]
+
+
+class MpvByteArray(ctypes.Structure):
+    _fields_ = [("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+
+
+class MpvNodeValue(ctypes.Union):
+    _fields_ = [("int64", ctypes.c_int64), ("list", ctypes.POINTER(MpvNodeList)),
+                ("bytes", ctypes.POINTER(MpvByteArray))]
+
+
+MpvNode._fields_ = [("value", MpvNodeValue), ("format", ctypes.c_int)]
+MPV_FORMAT_INT64, MPV_FORMAT_NODE, MPV_FORMAT_NODE_MAP, MPV_FORMAT_BYTE_ARRAY = 4, 6, 8, 9
+MPV_ERROR_PROPERTY_UNAVAILABLE = -10
+
+
+def write_tone(path, frequency, seconds):
+    repeats_per_second = math.gcd(frequency, 48000)
+    cycle = b"".join(struct.pack("<hh", sample, sample) for sample in (
+        int(math.sin(i * math.tau * frequency / 48000) * 1000)
+        for i in range(48000 // repeats_per_second)
+    ))
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+        stream.writeframes(cycle * (seconds * repeats_per_second))
 
 
 def samples(directory):
@@ -246,17 +281,124 @@ def measure_equalizer(resources):
         return {"frequencyHz": 1000, "targetDb": 6, "measuredDb": measured}
 
 
+def verify_r29(resources):
+    api = load_api(resources)
+    api.mpv_free_node_contents.argtypes = [ctypes.POINTER(MpvNode)]
+    api.mpv_free_node_contents.restype = None
+    pcm_symbols = ("create", "write", "finish", "abort", "buffered", "consumed",
+                   "state", "release", "release_all")
+    for name in pcm_symbols:
+        getattr(api, f"mak_pcm_{name}")
+
+    def start(stack, directory, frequency):
+        path = directory / f"{frequency}.wav"
+        write_tone(path, frequency, seconds=12)
+        core = api.mpv_create()
+        if not core:
+            raise RuntimeError("mpv_create returned NULL")
+        stack.callback(api.mpv_terminate_destroy, core)
+        for name, value in ((b"config", b"no"), (b"ao", b"null"), (b"vid", b"no"),
+                            (b"audio-samplerate", b"48000"), (b"audio-channels", b"stereo")):
+            check(api.mpv_set_option_string(core, name, value))
+        check(api.mpv_initialize(core))
+        args = (ctypes.c_char_p * 3)(b"loadfile", str(path).encode("utf-8"), None)
+        check(api.mpv_command(core, args))
+        return core
+
+    def text_property(core, name):
+        ptr = api.mpv_get_property_string(core, name)
+        if not ptr:
+            raise RuntimeError(f"r29 property not available: {name}")
+        try:
+            return ctypes.string_at(ptr).decode()
+        finally:
+            api.mpv_free(ptr)
+
+    def snapshot(core):
+        node = MpvNode()
+        err = api.mpv_get_property(core, b"pcm-tap-frame", MPV_FORMAT_NODE, ctypes.byref(node))
+        if err == MPV_ERROR_PROPERTY_UNAVAILABLE:
+            return None
+        check(err)
+        try:
+            if node.format != MPV_FORMAT_NODE_MAP:
+                raise RuntimeError(f"Unexpected PCM tap node format: {node.format}")
+            entries = node.value.list.contents
+            fields = {entries.keys[i]: entries.values[i] for i in range(entries.num)}
+            if set(fields) != {b"sample_rate", b"channels", b"pts_ns", b"samples"}:
+                raise RuntimeError(f"Unexpected PCM tap fields: {list(fields)}")
+            for key in (b"sample_rate", b"channels", b"pts_ns"):
+                if fields[key].format != MPV_FORMAT_INT64:
+                    raise RuntimeError(f"Unexpected PCM tap format for {key}")
+            rate, channels, pts = (fields[key].value.int64 for key in
+                                   (b"sample_rate", b"channels", b"pts_ns"))
+            if (rate, channels) != (48000, 2) or pts <= 0:
+                raise RuntimeError(f"Unexpected PCM tap metadata: {rate}, {channels}, {pts}")
+            payload = fields[b"samples"]
+            if payload.format != MPV_FORMAT_BYTE_ARRAY:
+                raise RuntimeError("Invalid PCM tap byte array format")
+            samples = payload.value.bytes.contents
+            if not 0 < samples.size <= 4096 * channels * 4 or samples.size % (channels * 4):
+                raise RuntimeError(f"Invalid PCM tap payload size: {samples.size}")
+            pcm = struct.unpack(f"={samples.size // 4}f", ctypes.string_at(samples.data, samples.size))
+            return pts, pcm[::channels]
+        finally:
+            api.mpv_free_node_contents(ctypes.byref(node))
+
+    def tone(core, expected, after=0):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            frame = snapshot(core)
+            if frame is not None and frame[0] > after and len(frame[1]) >= 2048:
+                pts, pcm = frame
+                if not all(math.isfinite(sample) for sample in pcm):
+                    raise RuntimeError("PCM tap contains non-finite samples")
+                crossings = sum(a <= 0 < b for a, b in zip(pcm, pcm[1:]))
+                hz = crossings * 48000 / (len(pcm) - 1)
+                if abs(hz - expected) > 35:
+                    raise RuntimeError(f"Expected {expected} Hz in one core's PCM tap, got {hz:.1f} Hz")
+                return pts, round(hz, 1)
+            time.sleep(0.01)
+        raise RuntimeError(f"No fresh PCM tap frame for the {expected} Hz core")
+
+    with ExitStack() as stack:
+        directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="mpv-tap-")))
+        a = start(stack, directory, 440)
+        version = text_property(a, b"mpv-version")
+        if not version.endswith("+r29"):
+            raise RuntimeError(f"Unexpected libmpv compatibility stamp: {version}")
+        for name in (b"af-command-saves-args", b"af-command-replays-graphs"):
+            if text_property(a, name) != "yes":
+                raise RuntimeError(f"Missing r29 behavior: {name}")
+        a_pts, _ = tone(a, 440)
+        with ExitStack() as second_core:
+            b = start(second_core, directory, 1760)
+            if snapshot(b) is not None:
+                raise RuntimeError("A core's first PCM tap read returned another core's data")
+            b_pts, _ = tone(b, 1760)
+            for _ in range(3):
+                a_pts, a_hz = tone(a, 440, after=a_pts)
+                b_pts, b_hz = tone(b, 1760, after=b_pts)
+        _, a_after_destroy = tone(a, 440, after=a_pts)
+
+    return {"version": version, "pcmInputSymbols": list(pcm_symbols),
+            "isolatedTonesHz": [a_hz, b_hz], "firstCoreAfterSecondDestroyedHz": a_after_destroy}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--resources", required=True, type=Path)
     parser.add_argument("--dst-sample", type=Path, help="只读验证显式提供的 DST 压缩 DFF")
     parser.add_argument("--ac4-mp4", type=Path, action="append", default=[])
     parser.add_argument("--verify-equalizer", action="store_true")
+    parser.add_argument("--verify-r29", action="store_true")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     result = exercise(args.resources, args.dst_sample, args.ac4_mp4)
     if args.verify_equalizer:
         result["equalizer"] = measure_equalizer(args.resources)
+    if args.verify_r29:
+        result["r29"] = verify_r29(args.resources)
     output = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

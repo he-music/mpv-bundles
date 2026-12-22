@@ -11,4 +11,6 @@ resources/
 .DS_Store
 .env
 *.pem
+# 仅跟踪移动构建固定的公开根证书集。
+!/patches/mobile/cacert.pem
 *.key

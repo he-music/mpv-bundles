@@ -75,12 +75,16 @@ class RecipeTests(unittest.TestCase):
             headers = source / 'include/mpv'
             headers.mkdir(parents=True)
             (headers / 'client.h').write_text('MPV_EXPORT const char *mpv_client_name(void);\nvoid mpv_private(void);\n')
+            stream = source / 'stream'
+            stream.mkdir()
+            (stream / 'mak_pcm.h').write_text('MPV_EXPORT void mak_pcm_release_all(void);\n'
+                                              'void mak_pcm_private(void);\n')
             meson = source / 'meson.build'
             meson.write_text("libmpv = library('mpv', sources,\n"
                              "                 link_args: cc.get_supported_link_arguments(['-Wl,-Bsymbolic']),\n"
                              "                 build_by_default: true)\n")
-            self.assertEqual(build.apply_darwin_mpv_exports(source), ['_mpv_client_name'])
-            self.assertEqual((source / 'libmpv-darwin.exports').read_text(), '_mpv_client_name\n')
+            self.assertEqual(build.apply_darwin_mpv_exports(source), ['_mak_pcm_release_all', '_mpv_client_name'])
+            self.assertEqual((source / 'libmpv-darwin.exports').read_text(), '_mak_pcm_release_all\n_mpv_client_name\n')
             self.assertIn("link_args: ['-Wl,-dead_strip', '-Xlinker', '-exported_symbols_list',", meson.read_text())
 
     def test_validate_darwin_mpv_compiler_options_checks_last_optimization_flag(self):
@@ -126,12 +130,21 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(text.count('prepare.py --fetch-only --target'), 3)
         self.assertEqual(text.count('python scripts/validate_dst.py --resources'), 3)
         self.assertEqual(text.count('--verify-equalizer'), 3)
+        self.assertEqual(text.count('--verify-r29'), 3)
         self.assertIn('apt-get install -y ca-certificates build-essential binutils git ', text)
         self.assertIn('make diffutils git tar xz curl python', text)
         self.assertIn('--draft --title', text)
 
     def test_ac4_patch_digest(self):
         self.assertEqual(prepare.digest(ROOT / 'patches' / build.AC4_PATCH), build.AC4_PATCH_SHA256)
+
+    def test_r29_patch_order_and_digests(self):
+        baseline = json.loads((build.R29_DIR / 'upstream.json').read_text())
+        order = [(entry['component'], entry['file']) for entry in baseline['patches']]
+        self.assertEqual(order, [('ffmpeg', 'ffmpeg-9.1.patch'), ('mpv', 'mpv.patch'),
+                                 ('mpv', 'pcm-tap-per-core.patch')])
+        for entry in baseline['patches']:
+            self.assertEqual(prepare.digest(build.R29_DIR / entry['file']), entry['sha256'])
 
 
 if __name__ == '__main__':

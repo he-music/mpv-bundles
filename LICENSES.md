@@ -10,6 +10,10 @@ AGPL-3.0。以下第三方库保留各自上游许可证；脚本许可不改变
 | --- | --- |
 | mpv | LGPL；配置 `gpl=false`，保留该版本的 LGPL 及版权声明 |
 | FFmpeg | LGPL；关闭 GPL／nonfree 组件，包含该版本许可文件 |
+| libmpv-scripts `r29` 补丁 | BSD-3-Clause；随运行包和重建材料保留上游版权及许可证。来源与适配见 [patches/r29](patches/r29/README.md)。 |
+| OpenSSL（Android） | Apache-2.0；静态链接，源码和许可证保存在移动端源码包 |
+| libxml2（Android） | MIT；静态链接，源码和版权声明保存在移动端源码包。iOS／macOS 使用系统库 |
+| Mozilla CA 根证书集（Android） | MPL-2.0；移动端源码包保留生成内置证书表的原始 PEM 和许可证 |
 | AC-4 候选解码器 | 源于 Paul B. Mahol 的 LGPL 实现，参考 [ferrellsl/ffmpeg-ac4](https://github.com/ferrellsl/ffmpeg-ac4/tree/7c650ca1dd1928c4d521fd905d52571d2e8035ae) 与 [funnymanva/ffmpeg-with-ac4](https://github.com/funnymanva/ffmpeg-with-ac4/tree/e346c55b87213438de32e9aae08338cb4809c21e)。补丁保留版权和许可头，叠加 FFmpeg 9.1 适配及 IMS 修补。它不是 FFmpeg 9.1 上游特性；分发评估需另行完成。 |
 | libplacebo、FriBidi | LGPL；保留各自的上游声明 |
 | FreeType | 本配方选择 FTL，附带 `FTL.TXT` 与上游许可说明 |

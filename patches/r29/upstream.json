@@ -1,0 +1,27 @@
+{
+  "flutterPackage": "mpv_audio_kit 0.8.4",
+  "release": "libmpv-r29",
+  "releaseURL": "https://github.com/ales-drnz/mpv_audio_kit/releases/tag/libmpv-r29",
+  "repository": "https://github.com/ales-drnz/libmpv-scripts",
+  "commit": "3fbfc862975b740732bf57ede0199f110708f88d",
+  "upstreamMPV": "0.42.0",
+  "upstreamFFmpeg": "9.0.3",
+  "bundleFFmpeg": "9.1",
+  "patches": [
+    {
+      "component": "ffmpeg",
+      "file": "ffmpeg-9.1.patch",
+      "sha256": "90b0f4385bcac0ec76afa7d490beb5c91157b17eb29371875c202ef5722cd744"
+    },
+    {
+      "component": "mpv",
+      "file": "mpv.patch",
+      "sha256": "57988ee0b6f117e5f71c425d2022109837c7ef7d37242b37f545ffe90bd1dbcc"
+    },
+    {
+      "component": "mpv",
+      "file": "pcm-tap-per-core.patch",
+      "sha256": "ac0df058d4baae0a1b5cb641a92926e1e1b014cd09bbdbdc2e61bbcfd26234d1"
+    }
+  ]
+}

@@ -18,6 +18,8 @@
 | `windows/arm64` | 原生 MSYS2 CLANGARM64 | WASAPI | Windows arm64 |
 | `linux/amd64` | 固定 Ubuntu 22.04 容器 | PulseAudio | glibc 2.35 |
 | `linux/arm64` | 固定 Ubuntu 22.04 容器 | PulseAudio | glibc 2.35 |
+| Android arm64-v8a／armeabi-v7a／x86_64 | NDK r28c 交叉编译 | AudioTrack／AAudio／OpenSL ES | API 24 |
+| iOS arm64／模拟器 arm64 和 x86_64 | Xcode 交叉编译 | AudioUnit／AVFoundation | iOS 15.0 |
 
 Linux 的基线只描述这些库，不代表消费应用整体的系统要求。各平台是否已正式提供，以
 [Releases](https://github.com/he-music/mpv-bundles/releases) 中实际发布的资源为准。
@@ -41,7 +43,11 @@ macOS universal 的两个架构配置与原生验证证据保留在材料包；�
 
 ## 配方范围
 
-这是音频解码用的 libmpv，不带 mpv 命令行程序。关闭视频解码器、GPU 输出、硬件解码和非必需自动依赖；保留 mpv 必需的 libass／libplacebo 及固定依赖。DSD 经 FFmpeg 解码供音频输出使用，不承诺原生 DSD／DoP 直通。
+原生兼容层以 `mpv_audio_kit 0.8.4` 的 `libmpv-r29` 为基线，和现有 FFmpeg 9.1 AC‑4 解码器一起构建。
+补丁、上游提交和适配范围见 [patches/r29](patches/r29/README.md)。桌面和移动端共享源码锁、
+AC-4 补丁和按 core 隔离的 PCM tap。移动端只额外叠加平台音频输出、交叉编译及 Android TLS 所需的补丁。
+
+这是音频解码用的 libmpv，不带 mpv 命令行程序。关闭视频解码器、GPU 输出、硬件解码和非必需自动依赖；桌面保留 libass／libplacebo，移动端不构建 libass。DSD 经 FFmpeg 解码供音频输出使用，不承诺原生 DSD／DoP 直通。
 
 ### 主要构建参数
 
@@ -136,6 +142,9 @@ python scripts/mpv/smoke.py --resources build/mpv-cache/prepared/darwin-universa
 烟雾测试使用 `ao=null`，验证 client API、生产初始化选项，以及合成 WAV／DSF／原始
 DFF 的加载、进度、暂停、跳转、继续、停止和实例销毁。它不证明真实声卡的听感或设备切换。
 
+加上 `--verify-r29` 会检查动态库的 PCM 输入导出，并行用两个 core 播放 440 Hz 和 1760 Hz，
+读取各自的 `pcm-tap-frame`，验证不串样、销毁其中一个不影响另一个。CI 同时验证均衡器和两份 AC‑4 样本。
+
 CI 另运行 `scripts/validate_dst.py`，自动生成 DST 容器中的原始帧并实际调用 `dst`
 解码器，验证播放控制，将证据写入 `dst-frame-validation.json`。这一用例不覆盖 DST 的算术
 压缩分支；报告明确记录该范围，也不需要上传私有音频。
@@ -154,10 +163,13 @@ python scripts/mpv/smoke.py \
 
 ## 发布
 
-推送版本标签，或手动启动原生构建工作流并勾选 `create_release`，会在五目标验证和完整中间归档生成后，将其拆为运行包及共享材料包，再创建草稿 Release。
-首次验收新基线应以未使用的产物修订号手动运行，保持 `create_release=false`。五目标通过源码摘要、实际配置、原生 smoke、DST 及依赖／签名检查后，再审查中间归档、运行库和对应源码材料；未执行的目标不能视为通过。
+推送版本标签，或手动启动原生构建工作流并勾选 `create_release`，会在五个桌面目标和六个移动切片验证通过后，
+将桌面运行包及共享材料、移动端动态库及对应源码放入同一个草稿 Release。桌面 `manifest.json` 和 `SHA256SUMS` 不变；
+移动端文件另由 `mobile-manifest.json` 记录摘要、大小和来源提交。
+首次验收新基线以未使用的产物修订号手动运行，保持 `create_release=false`，先检查 CI artifacts，
+再用 Android/iOS 应用验证实际播放。移动端切片的架构、依赖、导出、Android 16 KiB 对齐及 iOS 平台版本检查均不替代运行测试。
 
-仅调整打包范围时可启动 `Repackage verified libmpv bundles`：提供固定完整来源版本、来源 manifest SHA256 和新的产物修订号。工作流下载并核验所有输入，运行拆分测试并创建八资源草稿；不执行归档中的二进制，也不把重组报告为新的平台编译或运行测试。正式发布前应回读校验全部归档、材料映射和二进制字节。
+仅调整桌面打包范围时可启动 `Repackage verified libmpv bundles`：提供固定完整来源版本、来源 manifest SHA256 和新的产物修订号。该工作流只重组桌面资源，不纳入移动端，不执行归档中的二进制，也不把重组报告为新的平台编译或运行测试。正式发布前应回读校验全部归档、材料映射和二进制字节。
 
 Windows 运行库由 `windows-runtimes.lock.json` 固定实际 DLL、包版本和许可证摘要，保存最终
 LLD map 及实际链接 archive／object 的摘要和包归属。包内提供 libiconv 完整源码、完整
@@ -166,3 +178,22 @@ CI 安装与该锁配套的 MSYS2 Clang 工具和运行库，并校验官方软�
 材料或输入校验不完整会阻止生成发行清单。配方修改必须提升修订号，保持已发布资源不可变。
 
 第三方代码的具体许可及重新分发材料见 [LICENSES.md](LICENSES.md)。
+
+### 在 Flutter 中验证移动端产物
+
+Android（API 24+）提供 `libmpv_android-arm64-v8a.so`、`libmpv_android-armeabi-v7a.so`、
+`libmpv_android-x86_64.so`；iOS 15.0+ 提供 `libmpv_ios.xcframework.zip`，包含 arm64 真机和
+arm64／x86_64 模拟器切片。对应源码、许可证及重建配方在 `libmpv-mobile-sources.tar.gz`。
+
+取同一次构建的 `mobile-release` artifact，核对 `mobile-manifest.json` 中的 SHA-256，
+再在使用 `mpv_audio_kit 0.8.4` 的 Flutter 应用中设置本地目录（不要解包 iOS zip）：
+
+```yaml
+hooks:
+  user_defines:
+    mpv_audio_kit:
+      libmpv: /absolute/path/to/mobile-release
+```
+
+此目录只包含移动端资源，验证时只用于 Android/iOS 构建；不要把该路径作为桌面构建的全局覆盖。
+它不会改变插件默认下载地址。升级 `mpv_audio_kit` 前需重新验证其私有 ABI。

@@ -6,9 +6,9 @@ name: Build libmpv bundles
       version:
         description: "Bundle version (v<mpv>-<recipe revision>)"
         type: string
-        default: v0.42.0-4
+        default: v0.42.0-5
       create_release:
-        description: "Create a draft after all five targets pass"
+        description: "Create one draft after all desktop and mobile checks pass"
         type: boolean
         default: false
   push:
@@ -18,6 +18,7 @@ name: Build libmpv bundles
     paths:
       - "scripts/**"
       - "tests/**"
+      - "patches/**"
       - "requirements-*.txt"
       - ".github/workflows/bundle.yml"
 
@@ -124,7 +125,7 @@ jobs:
               python scripts/mpv/prepare.py --offline --target "$BUNDLE_TARGET"
               python scripts/mpv/prepare.py --check --offline --target "$BUNDLE_TARGET"
               python scripts/validate_dst.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --target "$BUNDLE_TARGET"
-              python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
+              python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer --verify-r29
               python scripts/release.py package --target "$BUNDLE_TARGET" --version "$BUNDLE_VERSION"
             '
       - name: Install native Windows toolchain
@@ -150,7 +151,7 @@ jobs:
           python scripts/mpv/prepare.py --offline --target "${{ matrix.target }}"
           python scripts/mpv/prepare.py --check --offline --target "${{ matrix.target }}"
           python scripts/validate_dst.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --target "${{ matrix.target }}"
-          python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
+          python scripts/mpv/smoke.py --resources "build/mpv-cache/prepared/${{ matrix.asset_name }}/mpv" --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer --verify-r29
           python scripts/release.py package --target "${{ matrix.target }}" --version "$BUNDLE_VERSION"
       - name: Build and package macOS universal bundle
         if: matrix.target == 'darwin/universal'
@@ -163,7 +164,7 @@ jobs:
           python scripts/mpv/prepare.py --offline --target darwin/universal
           python scripts/mpv/prepare.py --check --offline --target darwin/universal
           python scripts/validate_dst.py --resources build/mpv-cache/prepared/darwin-universal/mpv --target darwin/universal
-          python scripts/mpv/smoke.py --resources build/mpv-cache/prepared/darwin-universal/mpv --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer
+          python scripts/mpv/smoke.py --resources build/mpv-cache/prepared/darwin-universal/mpv --ac4-mp4 tests/fixtures/ac4/tone-2.mp4 --ac4-mp4 tests/fixtures/ac4/tone-6.mp4 --verify-equalizer --verify-r29
           python scripts/release.py package --target darwin/universal --version "$BUNDLE_VERSION"
       - uses: actions/upload-artifact@v4
         with:
@@ -181,8 +182,112 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  build-mobile:
+    needs: validate
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: android/arm64-v8a
+            asset: android-arm64-v8a
+            os: ubuntu-24.04
+          - target: android/armeabi-v7a
+            asset: android-armeabi-v7a
+            os: ubuntu-24.04
+          - target: android/x86_64
+            asset: android-x86_64
+            os: ubuntu-24.04
+          - target: ios/arm64
+            asset: ios-arm64
+            os: macos-15
+          - target: ios-simulator/arm64
+            asset: ios-simulator-arm64
+            os: macos-15
+          - target: ios-simulator/x86_64
+            asset: ios-simulator-x86_64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    env:
+      MOBILE_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/cache@v4
+        with:
+          path: build/mpv-cache
+          key: mobile-sources-${{ runner.os }}-${{ matrix.asset }}-${{ hashFiles('scripts/mpv/*.lock.json') }}
+      - name: Set up Android NDK and build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkgconf nasm
+          ndk_version=$(python -c 'import json; print(json.load(open("scripts/mpv/mobile.lock.json"))["androidNDK"])')
+          sdkmanager "ndk;$ndk_version"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+      - name: Set up Apple build tools
+        if: runner.os == 'macOS'
+        run: |
+          brew install pkgconf nasm
+          xcodebuild -version
+      - name: Build pinned native slice
+        run: |
+          set -o pipefail
+          python -m pip install -r requirements-build.txt
+          python scripts/mpv/mobile.py --target "$MOBILE_TARGET" --stage build/mobile-slice 2>&1 | tee mobile-build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-slice-${{ matrix.asset }}
+          path: build/mobile-slice/output/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: diagnostics-mobile-${{ matrix.asset }}
+          path: |
+            mobile-build.log
+            build/mobile-slice/work/ffmpeg/*/ffbuild/config.log
+            build/mobile-slice/work/*-build/meson-logs/meson-log.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package-mobile:
+    needs: [validate, build-mobile]
+    runs-on: macos-15
+    env:
+      BUNDLE_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mobile-slice-*
+          path: build/mobile-slices
+      - uses: actions/cache@v4
+        with:
+          path: build/mpv-cache
+          key: mobile-sources-package-${{ hashFiles('scripts/mpv/*.lock.json') }}
+      - name: Verify native slices and assemble mobile assets
+        run: |
+          brew install llvm
+          python scripts/mpv/mobile_release.py --slices build/mobile-slices --output dist/mobile \
+            --readelf "$(brew --prefix llvm)/bin/llvm-readelf" \
+            --version "$BUNDLE_VERSION" --source-commit "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-release
+          path: dist/mobile/
+          if-no-files-found: error
+          retention-days: 14
+
   release-draft:
-    needs: [validate, build]
+    needs: [validate, build, package-mobile]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release
     runs-on: ubuntu-24.04
     permissions:
@@ -197,6 +302,10 @@ jobs:
           pattern: libmpv-*
           path: build/full-bundles
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: mobile-release
+          path: build/mobile-release
       - name: Verify all five bundles and create download manifest
         env:
           BUNDLE_VERSION: ${{ needs.validate.outputs.version }}
@@ -206,11 +315,17 @@ jobs:
           python scripts/split_release.py --version "$BUNDLE_VERSION" \
             --input-dir build/full-bundles --output-dir dist \
             --expected-source-manifest-sha256 "$SOURCE_INDEX_SHA"
+      - name: Verify mobile assets for the same version and commit
+        env:
+          BUNDLE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          python scripts/mpv/mobile_release.py --output build/mobile-release \
+            --version "$BUNDLE_VERSION" --source-commit "$GITHUB_SHA"
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           gh release create "$BUNDLE_VERSION" --repo "${{ github.repository }}" \
-            dist/*.tar.gz dist/manifest.json dist/SHA256SUMS \
+            dist/*.tar.gz dist/manifest.json dist/SHA256SUMS build/mobile-release/* \
             --target "$GITHUB_SHA" --draft --title "$BUNDLE_VERSION" --notes-file README.md

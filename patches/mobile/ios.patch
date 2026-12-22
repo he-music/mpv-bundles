@@ -1,0 +1,550 @@
+diff --git a/TOOLS/macos-sdk-version.py b/TOOLS/macos-sdk-version.py
+index c788253..90f07d8 100755
+--- a/TOOLS/macos-sdk-version.py
++++ b/TOOLS/macos-sdk-version.py
+@@ -20,12 +20,12 @@ def find_macos_sdk():
+         return sdk,sdk_version
+ 
+     if not sdk:
+-        sdk = check_output([xcrun, "--sdk", "macosx", "--show-sdk-path"],
++        sdk = check_output([xcrun, "--sdk", os.environ.get("HE_MPV_APPLE_SDK", "iphoneos"), "--show-sdk-path"],
+                             encoding="UTF-8")
+ 
+     # find macOS SDK paths and version
+     if sdk_version == "0.0":
+-        sdk_version = check_output([xcrun, "--sdk", "macosx", "--show-sdk-version"],
++        sdk_version = check_output([xcrun, "--sdk", os.environ.get("HE_MPV_APPLE_SDK", "iphoneos"), "--show-sdk-version"],
+                                     encoding="UTF-8")
+ 
+         # use xcode tools when installed, still necessary for xcode versions <12.0
+@@ -33,7 +33,7 @@ def find_macos_sdk():
+             if not xcodebuild:
+                 raise ValueError
+             sdk_version = check_output(
+-                [xcodebuild, "-sdk", "macosx", "-version", "ProductVersion"],
++                [xcodebuild, "-sdk", os.environ.get("HE_MPV_APPLE_SDK", "iphoneos"), "-version", "ProductVersion"],
+                 encoding="UTF-8",
+                 stderr=subprocess.DEVNULL,
+             )
+diff --git a/audio/out/ao.h b/audio/out/ao.h
+index 33296b5..681f1a6 100644
+--- a/audio/out/ao.h
++++ b/audio/out/ao.h
+@@ -18,6 +18,40 @@
+ #ifndef MPLAYER_AUDIO_OUT_H
+ #define MPLAYER_AUDIO_OUT_H
+ 
++#include <TargetConditionals.h>
++#if TARGET_OS_IPHONE
++#include <stdint.h>
++typedef uint32_t AudioObjectID;
++typedef uint32_t AudioDeviceID;
++typedef uint32_t AudioStreamID;
++typedef uint32_t AudioObjectPropertyScope;
++typedef uint32_t AudioObjectPropertySelector;
++typedef struct { AudioObjectPropertySelector mSelector; AudioObjectPropertyScope mScope; uint32_t mElement; } AudioObjectPropertyAddress;
++#define kAudioObjectPropertyElementMain 0
++#define kAudioObjectPropertyElementWildcard 0xFFFFFFFFu
++#define kAudioObjectPropertyScopeGlobal 0x676c6f62
++#define kAudioDevicePropertyScopeOutput 0x6f757470
++#define kAudioDevicePropertyScopeInput 0x696e7074
++#define kAudioObjectSystemObject 1
++#define kAudioHardwarePropertyDefaultOutputDevice 0x646f7574
++#define kAudioDevicePropertyStreamConfiguration 0x736c6179
++#define kAudioDevicePropertyPreferredChannelLayout 0x706c6179
++#define kAudioDevicePropertyPreferredChannelsForStereo 0x64636832
++#define kAudioDevicePropertyLatency 0x6c746e63
++#define kAudioDevicePropertySafetyOffset 0x7366746f
++#define kAudioDevicePropertyBufferFrameSize 0x6673697a
++#define kAudioDevicePropertyNominalSampleRate 0x6e737274
++#define kAudioDevicePropertyStreamFormat 0x73666d74
++#define kAudioStreamPropertyPhysicalFormat 0x70666f72
++static inline int AudioObjectGetPropertyData(uint32_t a, const void *b, uint32_t c, const void *d, uint32_t *e, void *f) { return -1; }
++static inline int AudioObjectGetPropertyDataSize(uint32_t a, const void *b, uint32_t c, const void *d, uint32_t *e) { return -1; }
++static inline int AudioObjectSetPropertyData(uint32_t a, const void *b, uint32_t c, const void *d, uint32_t e, const void *f) { return -1; }
++static inline int AudioObjectIsPropertySettable(uint32_t a, const void *b, void *c) { return 0; }
++static inline int AudioObjectAddPropertyListener(uint32_t a, const void *b, void *c, void *d) { return -1; }
++static inline int AudioObjectRemovePropertyListener(uint32_t a, const void *b, void *c, void *d) { return -1; }
++#endif
++
++
+ #include <stdbool.h>
+ 
+ #include "misc/bstr.h"
+diff --git a/audio/out/ao_audiounit.m b/audio/out/ao_audiounit.m
+index afb82d2..1505006 100644
+--- a/audio/out/ao_audiounit.m
++++ b/audio/out/ao_audiounit.m
+@@ -116,12 +116,13 @@ static bool init_audiounit(struct ao *ao)
+     MP_VERBOSE(ao, "max channels: %ld, requested: %d\n", maxChannels, (int)ao->channels.num);
+ 
+     AVAudioSessionCategoryOptions options = 0;
+-    if (!(ao->init_flags & AO_INIT_EXCLUSIVE)) {
+-        options |= AVAudioSessionCategoryOptionMixWithOthers;
+-    }
++    /* MAK_IOS_SESSION_MIX_V1: the mixing options the app put on the session
++     * stay, and only those (others belong to other categories). mpv set
++     * MixWithOthers itself, which took the Now Playing slot. */
++#define MAK_SESSION_MIX_OPTIONS (AVAudioSessionCategoryOptionMixWithOthers | AVAudioSessionCategoryOptionDuckOthers | AVAudioSessionCategoryOptionInterruptSpokenAudioAndMixWithOthers)
++    options = instance.categoryOptions & MAK_SESSION_MIX_OPTIONS;
+ 
+     [instance setCategory:AVAudioSessionCategoryPlayback withOptions:options error:nil];
+-    [instance setMode:AVAudioSessionModeMoviePlayback error:nil];
+     [instance setActive:YES error:nil];
+     [instance setPreferredOutputNumberOfChannels:prefChannels error:nil];
+ 
+diff --git a/audio/out/ao_avfoundation.m b/audio/out/ao_avfoundation.m
+index 09f3ef0..ea5b3f6 100644
+--- a/audio/out/ao_avfoundation.m
++++ b/audio/out/ao_avfoundation.m
+@@ -224,8 +224,13 @@ static int init(struct ao *ao)
+     AVAudioSession *instance = AVAudioSession.sharedInstance;
+     NSInteger maxChannels = instance.maximumOutputNumberOfChannels;
+     NSInteger prefChannels = MIN(maxChannels, ao->channels.num);
+-    [instance setCategory:AVAudioSessionCategoryPlayback error:nil];
+-    [instance setMode:AVAudioSessionModeMoviePlayback error:nil];
++    /* MAK_IOS_SESSION_MIX_V1: the mixing options the app put on the session
++     * stay, and only those (others belong to other categories). mpv set
++     * MixWithOthers itself, which took the Now Playing slot. */
++#define MAK_SESSION_MIX_OPTIONS (AVAudioSessionCategoryOptionMixWithOthers | AVAudioSessionCategoryOptionDuckOthers | AVAudioSessionCategoryOptionInterruptSpokenAudioAndMixWithOthers)
++    [instance setCategory:AVAudioSessionCategoryPlayback
++              withOptions:instance.categoryOptions & MAK_SESSION_MIX_OPTIONS
++                    error:nil];
+     [instance setActive:YES error:nil];
+     [instance setPreferredOutputNumberOfChannels:prefChannels error:nil];
+ #endif
+@@ -250,7 +255,7 @@ static int init(struct ao *ao)
+     }
+ 
+     if (ao->device && ao->device[0]) {
+-        [p->renderer setAudioOutputDeviceUniqueID:(NSString*)cfstr_from_cstr(ao->device)];
++        //[p->renderer setAudioOutputDeviceUniqueID:(NSString*)cfstr_from_cstr(ao->device)];
+     }
+ 
+     [p->synchronizer addRenderer:p->renderer];
+diff --git a/audio/out/ao_coreaudio_utils.c b/audio/out/ao_coreaudio_utils.c
+index 8ff76a8..5425ab1 100644
+--- a/audio/out/ao_coreaudio_utils.c
++++ b/audio/out/ao_coreaudio_utils.c
+@@ -15,6 +15,7 @@
+  * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#if !TARGET_OS_IPHONE
+ /*
+  * This file contains functions interacting with the CoreAudio framework
+  * that are not specific to the AUHAL. These are split in a separate file for
+@@ -541,3 +542,110 @@ coreaudio_error:
+     return format_set;
+ }
+ #endif
++
++#endif /* !TARGET_OS_IPHONE */
++
++/* ============================================================
++ * iOS stubs for ao_coreaudio_utils.c
++ * All CoreAudio HAL APIs are macOS-only; we provide minimal
++ * no-op or mach_time-based implementations for iOS.
++ * But we keep all format helpers intact so mpv actually plays sound!
++ * ============================================================ */
++#include <TargetConditionals.h>
++#if TARGET_OS_IPHONE
++
++#include <mach/mach_time.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include "audio/out/ao_coreaudio_utils.h"
++#include "common/common.h"  // mp_tag_str (otherwise only reached transitively)
++#include "common/msg.h"
++#include "osdep/endian.h"
++#include "audio/format.h"
++
++bool check_ca_st(struct ao *ao, int level, OSStatus code, const char *message) {
++    if (code == noErr) return true;
++    if (ao) mp_msg(ao->log, level, "%s (%s/%d)\n", message, mp_tag_str(code), (int)code);
++    return false;
++}
++
++void ca_get_device_list(struct ao *ao, struct ao_device_list *list) {}
++
++static void ca_fill_asbd_raw(AudioStreamBasicDescription *asbd, int mp_format, int samplerate, int num_channels) {
++    asbd->mSampleRate       = samplerate;
++    asbd->mFormatID         = af_fmt_is_spdif(mp_format) ? kAudioFormat60958AC3 : kAudioFormatLinearPCM;
++    asbd->mChannelsPerFrame = num_channels;
++    asbd->mBitsPerChannel   = af_fmt_to_bytes(mp_format) * 8;
++    asbd->mFormatFlags      = kAudioFormatFlagIsPacked;
++    int channels_per_buffer = num_channels;
++    if (af_fmt_is_planar(mp_format)) { asbd->mFormatFlags |= kAudioFormatFlagIsNonInterleaved; channels_per_buffer = 1; }
++    if (af_fmt_is_float(mp_format)) { asbd->mFormatFlags |= kAudioFormatFlagIsFloat; }
++    else if (!af_fmt_is_unsigned(mp_format)) { asbd->mFormatFlags |= kAudioFormatFlagIsSignedInteger; }
++    if (BYTE_ORDER == BIG_ENDIAN) asbd->mFormatFlags |= kAudioFormatFlagIsBigEndian;
++    asbd->mFramesPerPacket = 1;
++    asbd->mBytesPerPacket = asbd->mBytesPerFrame = asbd->mFramesPerPacket * channels_per_buffer * (asbd->mBitsPerChannel / 8);
++}
++
++void ca_fill_asbd(struct ao *ao, AudioStreamBasicDescription *asbd) {
++    ca_fill_asbd_raw(asbd, ao->format, ao->samplerate, ao->channels.num);
++}
++
++bool ca_formatid_is_compressed(uint32_t formatid) {
++    switch (formatid) {
++    case 'IAC3': case 'iac3': case kAudioFormat60958AC3: case kAudioFormatAC3: return true;
++    }
++    return false;
++}
++
++static uint32_t ca_normalize_formatid(uint32_t formatID) { return ca_formatid_is_compressed(formatID) ? kAudioFormat60958AC3 : formatID; }
++
++bool ca_asbd_equals(const AudioStreamBasicDescription *a, const AudioStreamBasicDescription *b) {
++    int flags = kAudioFormatFlagIsPacked | kAudioFormatFlagIsFloat | kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsBigEndian;
++    bool spdif = ca_formatid_is_compressed(a->mFormatID) && ca_formatid_is_compressed(b->mFormatID);
++    return (a->mFormatFlags & flags) == (b->mFormatFlags & flags) && a->mBitsPerChannel == b->mBitsPerChannel &&
++           ca_normalize_formatid(a->mFormatID) == ca_normalize_formatid(b->mFormatID) &&
++           (spdif || a->mBytesPerPacket == b->mBytesPerPacket) && (spdif || a->mChannelsPerFrame == b->mChannelsPerFrame) && a->mSampleRate == b->mSampleRate;
++}
++
++int ca_asbd_to_mp_format(const AudioStreamBasicDescription *asbd) {
++    for (int fmt = 1; fmt < AF_FORMAT_COUNT; fmt++) {
++        AudioStreamBasicDescription mp_asbd = {0};
++        ca_fill_asbd_raw(&mp_asbd, fmt, asbd->mSampleRate, asbd->mChannelsPerFrame);
++        if (ca_asbd_equals(&mp_asbd, asbd)) return af_fmt_is_spdif(fmt) ? AF_FORMAT_S_AC3 : fmt;
++    }
++    return 0;
++}
++
++void ca_print_asbd(struct ao *ao, const char *description, const AudioStreamBasicDescription *asbd) {}
++
++static bool value_is_better(double req, double old, double new) {
++    if (new >= req) { return old < req || new <= old; } else { return old < req && new >= old; }
++}
++
++bool ca_asbd_is_better(AudioStreamBasicDescription *req, AudioStreamBasicDescription *old, AudioStreamBasicDescription *new) {
++    if (new->mChannelsPerFrame > MP_NUM_CHANNELS) return false;
++    if (old->mChannelsPerFrame > MP_NUM_CHANNELS) return true;
++    if (req->mFormatID != new->mFormatID) return false;
++    if (req->mFormatID != old->mFormatID) return true;
++    if (!value_is_better(req->mBitsPerChannel, old->mBitsPerChannel, new->mBitsPerChannel)) return false;
++    if (!value_is_better(req->mSampleRate, old->mSampleRate, new->mSampleRate)) return false;
++    if (!value_is_better(req->mChannelsPerFrame, old->mChannelsPerFrame, new->mChannelsPerFrame)) return false;
++    return true;
++}
++
++int64_t ca_frames_to_ns(struct ao *ao, uint32_t frames) {
++    return MP_TIME_S_TO_NS(frames / (double)ao->samplerate);
++}
++
++int64_t ca_get_latency(const AudioTimeStamp *ts) {
++    static mach_timebase_info_data_t timebase;
++    if (timebase.denom == 0) mach_timebase_info(&timebase);
++    uint64_t out = ts->mHostTime;
++    uint64_t now = mach_absolute_time();
++    if (now > out) return 0;
++    return (out - now) * timebase.numer / timebase.denom;
++}
++
++#endif /* TARGET_OS_IPHONE */
++
++#define TARGET_OS_IPHONE_COREAUDIO_UTILS_V2_PATCHED 1
+diff --git a/meson.build b/meson.build
+index bb7dc48..c71fd6d 100644
+--- a/meson.build
++++ b/meson.build
+@@ -29,11 +29,10 @@ libswscale = dependency('libswscale', version: '>= 7.5.100')
+ 
+ libplacebo = dependency('libplacebo', version: '>=7.387.0', required: false)
+ 
+-libass = dependency('libass', version: '>= 0.12.2', required: false)
+ 
+ # the dependency order of libass -> ffmpeg is necessary due to
+ # static linking symbol resolution between fontconfig and MinGW
+-dependencies = [libass,
++dependencies = [
+                 libavcodec,
+                 libavfilter,
+                 libavformat,
+@@ -47,7 +46,6 @@ features = {
+     'debug': get_option('debug'),
+     'ffmpeg': true,
+     'gpl': get_option('gpl'),
+-    'libass': true,
+     'libplacebo': true,
+ }
+ 
+@@ -222,16 +220,13 @@ sources = files(
+     # MAK_STRIP_ENV_PATCH_V1: stream/stream_env.c (env://) removed.
+ 
+     ## Subtitles
+-    'sub/ass_mp.c',
+     'sub/dec_sub.c',
++    'sub/stub_libass.c',
+     'sub/draw_bmp.c',
+     'sub/filter_sdh.c',
+     'sub/img_convert.c',
+     'sub/lavc_conv.c',
+     'sub/osd.c',
+-    'sub/osd_libass.c',
+-    'sub/packer.c',
+-    'sub/sd_ass.c',
+     'sub/sd_lavc.c',
+ 
+     ## Video
+@@ -341,7 +336,7 @@ if cc.get_id() == 'gcc'
+     flags +='-Wno-unused-result'
+ endif
+ 
+-darwin = host_machine.system() == 'darwin'
++darwin = host_machine.system() == 'darwin' or host_machine.system() == 'ios'
+ win32 = host_machine.system() == 'cygwin' or host_machine.system() == 'windows'
+ posix = not win32
+ 
+@@ -442,6 +437,10 @@ add_project_link_arguments(link_flags, language: ['c', 'cpp', 'objc'])
+ if darwin
+     path_source = files('osdep/path-darwin.c')
+     timer_source = files('osdep/timer-darwin.c')
++    # utils-mac-unconditional-patched
++    # Always compile on Darwin: provides cfstr_from_cstr / cfstr_get_cstr
++    # (needed by ao_coreaudio even when the Cocoa UI is disabled)
++    sources += files('osdep/utils-mac.c')
+ endif
+ 
+ cocoa = dependency('appleframeworks', modules: ['Cocoa', 'IOKit', 'QuartzCore'],
+@@ -451,7 +450,6 @@ if features['cocoa']
+     dependencies += cocoa
+     path_source += files('osdep/path-mac.m')
+     sources += files('osdep/language-mac.c',
+-                     'osdep/utils-mac.c',
+                      'osdep/mac/app_bridge.m',
+                      'player/clipboard/clipboard-mac.m')
+     main_fn_source = files('osdep/main-fn-mac.c')
+diff --git a/osdep/mac/compat.h b/osdep/mac/compat.h
+index 9b6c717..dc29545 100644
+--- a/osdep/mac/compat.h
++++ b/osdep/mac/compat.h
+@@ -28,6 +28,8 @@
+ #define MAC_OS_VERSION_12_0 120000
+ #endif
+ 
+-#if !HAVE_MACOS_12_FEATURES || (MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_12_0)
++#include <TargetConditionals.h>
++/* mpv_audio_kit: gate on TARGET_OS_OSX */
++#if TARGET_OS_OSX && (!HAVE_MACOS_12_FEATURES || (MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_12_0))
+ #define kAudioObjectPropertyElementMain kAudioObjectPropertyElementMaster
+ #endif
+diff --git a/player/command.c b/player/command.c
+index bc1e880..c300d78 100644
+--- a/player/command.c
++++ b/player/command.c
+@@ -27,7 +27,7 @@
+ 
+ #include "config.h" // for HAVE_SUBRANDR
+ 
+-#include <ass/ass.h>
++/* MAK_STRIP_LIBASS_PATCH_V1: #include <ass/ass.h> removed (libass stripped). */
+ #if HAVE_SUBRANDR
+ #include <subrandr/subrandr.h>
+ #endif
+@@ -4015,7 +4015,8 @@ static int mp_property_ffmpeg(void *ctx, struct m_property *prop,
+ static int mp_property_libass_version(void *ctx, struct m_property *prop,
+                                       int action, void *arg)
+ {
+-    return m_property_int64_ro(action, arg, ass_library_version());
++    /* MAK_STRIP_LIBASS_PATCH_V1: libass stripped from the build. */
++    return m_property_int64_ro(action, arg, 0);
+ }
+ 
+ static int mp_property_libplacebo_version(void *ctx, struct m_property *prop,
+diff --git a/sub/stub_libass.c b/sub/stub_libass.c
+new file mode 100644
+index 0000000..842e217
+--- /dev/null
++++ b/sub/stub_libass.c
+@@ -0,0 +1,189 @@
++/*
++ * MAK_STRIP_LIBASS_PATCH_V1
++ *
++ * Auto-generated by patch_strip_libass.py — replacement stubs for the
++ * libass-dependent translation units sub/ass_mp.c, sub/osd_libass.c and
++ * sub/sd_ass.c, which this patch removes from the build.
++ *
++ * Every symbol below is referenced by code that stays compiled when
++ * libass is stripped. Signatures are copied verbatim from sub/osd.h,
++ * sub/osd_state.h and sub/sd.h. In an audio-only build (sid=no, vo=null,
++ * cover-art-auto=no) no subtitle decoder or OSD renderer is ever
++ * constructed, so all of these are unreachable at runtime and are
++ * implemented as safe no-ops / failures.
++ *
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * mpv is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <stddef.h>
++#include <stdbool.h>
++#include <string.h>
++
++#include "mpv_talloc.h"
++#include "misc/bstr.h"
++#include "options/m_option.h"
++#include "options/m_config.h"
++
++#include "osd.h"
++#include "osd_state.h"
++#include "dec_sub.h"
++#include "sd.h"
++
++/* ───────────── replaces sub/osd_libass.c ───────────── */
++
++void osd_destroy_backend(struct osd_state *osd)
++{
++    /* No libass renderer state was ever allocated. Nothing to free. */
++    (void)osd;
++}
++
++void osd_get_function_sym(char *buffer, size_t buffer_size, int osd_function)
++{
++    /* OSD symbol glyphs require the libass osd font; report "no symbol". */
++    (void)osd_function;
++    if (buffer && buffer_size > 0)
++        buffer[0] = '\0';
++}
++
++void osd_mangle_ass(bstr *dst, const char *in, bool replace_newlines)
++{
++    /* Used to escape OSD text into ASS markup. Without a renderer the
++     * result is never drawn; leave the output buffer untouched. */
++    (void)dst;
++    (void)in;
++    (void)replace_newlines;
++}
++
++void osd_get_text_size(struct osd_state *osd, int *out_screen_h, int *out_font_h)
++{
++    (void)osd;
++    if (out_screen_h)
++        *out_screen_h = 0;
++    if (out_font_h)
++        *out_font_h = 0;
++}
++
++void osd_set_external(struct osd_state *osd, struct osd_external_ass *ov)
++{
++    /* osd-overlay / OSC external ASS overlays — no backend to render to. */
++    (void)osd;
++    (void)ov;
++}
++
++void osd_set_external_remove_owner(struct osd_state *osd, void *owner)
++{
++    /* Called from client teardown; no externals were ever stored. */
++    (void)osd;
++    (void)owner;
++}
++
++struct sub_bitmaps *osd_object_get_bitmaps(struct osd_state *osd,
++                                           struct osd_object *obj, int format)
++{
++    /* No bitmaps without a libass renderer. osd.c treats NULL as
++     * "nothing to draw". */
++    (void)osd;
++    (void)obj;
++    (void)format;
++    return NULL;
++}
++
++/* ───────────── replaces sub/sd_ass.c ───────────── */
++
++/* The ASS subtitle decoder driver. Registered in sub/dec_sub.c's
++ * sd_list[]. init() fails so the decoder is never selected; the audio-only
++ * consumer runs sid=no, so this is never even attempted. */
++static int stub_sd_ass_init(struct sd *sd)
++{
++    (void)sd;
++    return -1;
++}
++
++const struct sd_functions sd_ass = {
++    .name = "ass",
++    .accept_packets_in_advance = true,
++    .init = stub_sd_ass_init,
++};
++
++/* Subtitle-filter option group. Referenced by options/options.c via
++ * OPT_SUBSTRUCT, so the option subsystem walks this table at startup —
++ * it must remain a fully valid m_sub_options. Reproduced verbatim from
++ * the removed sub/sd_ass.c (pure option data, no libass dependency). */
++#undef OPT_BASE_STRUCT
++#define OPT_BASE_STRUCT struct mp_sub_filter_opts
++
++const struct m_sub_options mp_sub_filter_opts = {
++    .opts = (const struct m_option[]){
++        {"sdh", OPT_BOOL(sub_filter_SDH)},
++        {"sdh-harder", OPT_BOOL(sub_filter_SDH_harder)},
++        {"sdh-enclosures", OPT_STRINGLIST(sub_filter_SDH_enclosures)},
++        {"regex-enable", OPT_BOOL(rf_enable)},
++        {"regex-plain", OPT_BOOL(rf_plain)},
++        {"regex", OPT_STRINGLIST(rf_items)},
++        {"jsre", OPT_STRINGLIST(jsre_items)},
++        {"regex-warn", OPT_BOOL(rf_warn)},
++        {0}
++    },
++    .size = sizeof(OPT_BASE_STRUCT),
++    .defaults = &(OPT_BASE_STRUCT){
++        .sub_filter_SDH_enclosures = (char *[]) {
++            "()",
++            "[]",
++            "\uFF08\uFF09",
++            NULL
++        },
++        .rf_enable = true,
++    },
++    .change_flags = UPDATE_SUB_FILT,
++};
++
++/* Pure string-parsing helper used by sub/filter_{sdh,regex,jsre}.c during
++ * filter init. Reproduced verbatim (no libass dependency). Counts commas
++ * to locate the trailing "Text" field of an ASS event line. */
++int sd_ass_fmt_offset(const char *evt_fmt)
++{
++    int n = 0;
++    while (evt_fmt && (evt_fmt = strchr(evt_fmt, ',')))
++         evt_fmt++, n++;
++    return n - 1;  // buffer is without the format's Start/End, with ReadOrder
++}
++
++/* Called by the sub filters only while actually decoding subtitle
++ * packets. With sid=no no sub decoder exists, so these never run. Return
++ * "empty / no-op" values that the callers already handle as the malformed
++ * / nothing-to-do case. */
++bstr sd_ass_pkt_text(struct sd_filter *ft, struct demux_packet *pkt, int offset)
++{
++    (void)ft;
++    (void)pkt;
++    (void)offset;
++    return (bstr){NULL, 0};
++}
++
++bstr sd_ass_to_plaintext(char **out, const char *in)
++{
++    /* Contract: result.start == *out, (*out)[result.len] == '\0'. Honour
++     * it for an empty result so callers that read *out don't crash. */
++    if (out) {
++        if (!*out)
++            *out = talloc_strdup(NULL, "");
++        else
++            (*out)[0] = '\0';
++        return (bstr){(unsigned char *)*out, 0};
++    }
++    (void)in;
++    return (bstr){NULL, 0};
++}
