@@ -1,0 +1,58 @@
+diff --git a/resonance_audio/dsp/spectral_reverb.cc b/resonance_audio/dsp/spectral_reverb.cc
+index e03d34c..0e10314 100644
+--- a/resonance_audio/dsp/spectral_reverb.cc
++++ b/resonance_audio/dsp/spectral_reverb.cc
+@@ -62,13 +62,6 @@ const size_t kNoiseLength = 16384;
+ // Length of the noise buffer from which a phase buffer can start.
+ const size_t kAvailableNoiselength = kNoiseLength - kMagnitudeLength;
+ 
+-// Returns a random integer in the range provided. Used to index into the random
+-// buffer for phase values.
+-inline size_t GetRandomIntegerInRange(size_t min, size_t max) {
+-  DCHECK_GE(max, min);
+-  return min + static_cast<size_t>(std::rand()) % (max - min);
+-}
+-
+ }  // namespace
+ 
+ SpectralReverb::SpectralReverb(int sample_rate, size_t frames_per_buffer)
+@@ -98,8 +91,6 @@ SpectralReverb::SpectralReverb(int sample_rate, size_t frames_per_buffer)
+   DCHECK_GT(sample_rate, 0);
+   DCHECK_GT(frames_per_buffer_, 0U);
+ 
+-  // Seed std::rand, used for phase selection.
+-  std::srand(1);
+   GenerateRandomPhaseBuffer();
+   GenerateAnalysisWindow();
+   InitializeCircularBuffersAndAccumulators();
+@@ -307,7 +298,7 @@ void SpectralReverb::GetNextReverbBlock(size_t delay_index,
+   for (size_t i = 0; i < kNumStereoChannels; ++i) {
+     // Extract a random phase buffer.
+     const size_t random_offset =
+-        GetRandomIntegerInRange(0, kAvailableNoiselength);
++        static_cast<size_t>(phase_rng_()) % kAvailableNoiselength;
+     // We gaurantee an aligned offset as when SSE is used we need it.
+     const size_t phase_offset = FindNextAlignedArrayIndex(
+         random_offset, sizeof(float), kMemoryAlignmentBytes);
+diff --git a/resonance_audio/dsp/spectral_reverb.h b/resonance_audio/dsp/spectral_reverb.h
+index 0734772..fadc8ce 100644
+--- a/resonance_audio/dsp/spectral_reverb.h
++++ b/resonance_audio/dsp/spectral_reverb.h
+@@ -18,6 +18,7 @@ limitations under the License.
+ #define RESONANCE_AUDIO_DSP_SPECTRAL_REVERB_H_
+ 
+ #include <memory>
++#include <random>
+ #include <vector>
+ 
+ #include "base/audio_buffer.h"
+@@ -98,6 +99,9 @@ class SpectralReverb {
+   // processing. Also allocates memory for the output accumulators.
+   void InitializeCircularBuffersAndAccumulators();
+ 
++  // Per-instance phase selection; avoid reseeding the process on seek.
++  std::minstd_rand0 phase_rng_{1};
++
+   // System sample rate.
+   const int sample_rate_;
+ 

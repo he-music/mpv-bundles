@@ -83,6 +83,57 @@ class RecipeTests(unittest.TestCase):
                 self.assertEqual(protocols & {'https', 'tls'}, {'https', 'tls'} if system == 'darwin' else set())
                 self.assertEqual(set(options) & darwin_flags, darwin_flags if system == 'darwin' else set())
 
+    def test_mverb_is_opt_in_and_registers_filter(self):
+        default = build.ffmpeg_options(Path('/tmp/prefix'), '', '', 'darwin')
+        local = build.ffmpeg_options(Path('/tmp/prefix'), '', '', 'darwin', mverb=True)
+        self.assertFalse(any('hemverb' in option for option in default))
+        self.assertIn('--disable-gpl', default)
+        self.assertIn('--enable-gpl', local)
+        self.assertIn('--enable-version3', local)
+        self.assertIn('--extra-version=he-qq-limiter-v1-he-qq-ambience-v1', default)
+        self.assertIn('--extra-version=he-qq-limiter-v1-he-qq-ambience-v1-he-mverb-v1', local)
+        filters = next(option for option in local if option.startswith('--enable-filter='))
+        self.assertIn('hemverb', filters.split('=', 1)[1].split(','))
+        with tempfile.TemporaryDirectory() as directory:
+            ffmpeg = Path(directory)
+            avfilter = ffmpeg / 'libavfilter'
+            avfilter.mkdir()
+            (avfilter / 'allfilters.c').write_text('extern const FFFilter ff_af_haas;\n')
+            (avfilter / 'Makefile').write_text('OBJS-$(CONFIG_HAAS_FILTER)                   += af_haas.o\n')
+            build.install_mverb_filter(ffmpeg)
+            self.assertIn('ff_af_hemverb;', (avfilter / 'allfilters.c').read_text())
+            self.assertIn('af_hemverb.o hemverb_bridge.o', (avfilter / 'Makefile').read_text())
+            self.assertTrue((avfilter / 'hemverb_bridge.h').is_file())
+            build.install_ambience_filter(ffmpeg)
+            self.assertIn('ff_af_heqqambience;', (avfilter / 'allfilters.c').read_text())
+            self.assertIn('af_heqqambience.o', (avfilter / 'Makefile').read_text())
+            self.assertEqual(
+                (avfilter / 'af_heqqambience.c').read_bytes(),
+                (build.AMBIENCE_DIR / 'af_heqqambience.c').read_bytes())
+
+    def test_room80_uses_separate_macos_gplv3_recipe(self):
+        cache = Path('/tmp/cache')
+        with mock_patch.dict('os.environ', {'HE_MPV_MVERB': '1', 'HE_MPV_ROOM80': '0'}):
+            old = prepare.recipe_digest()
+            self.assertEqual(prepare.prepared_dir(cache).name, 'prepared-mverb')
+        with mock_patch.dict('os.environ', {'HE_MPV_MVERB': '1', 'HE_MPV_ROOM80': '1'}):
+            self.assertTrue(prepare.room80_enabled('darwin/universal'))
+            self.assertNotEqual(prepare.recipe_digest(), old)
+            self.assertEqual(prepare.prepared_dir(cache).name, 'prepared-mverb-room80')
+            with self.assertRaisesRegex(ValueError, 'macOS GPLv3'):
+                prepare.room80_enabled('linux/amd64')
+        with mock_patch.dict('os.environ', {'HE_MPV_MVERB': '0', 'HE_MPV_ROOM80': '1'}):
+            with self.assertRaisesRegex(ValueError, 'macOS GPLv3'):
+                prepare.room80_enabled('darwin/arm64')
+        self.assertEqual(set(prepare.room80_sources()), {'resonance', 'eigen', 'pffft'})
+        default = build.ffmpeg_options(cache, '', '', 'darwin')
+        local = build.ffmpeg_options(cache, '', '', 'darwin', mverb=True, room80=True)
+        self.assertFalse(any('heroom80' in option for option in default))
+        self.assertIn('--enable-version3', local)
+        self.assertIn('--extra-libs=-lheroom80 -lc++', local)
+        self.assertTrue(any(option.startswith('--enable-filter=') and option.endswith(',heroom80') for option in local))
+        self.assertIn('--extra-version=he-qq-limiter-v1-he-qq-ambience-v1-he-mverb-v1-he-qq-room80-v1', local)
+
     def test_validate_ffmpeg_config_rejects_disabled_dst_and_missing_platform_features(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)
@@ -164,6 +215,10 @@ class RecipeTests(unittest.TestCase):
 
     def test_ac4_patch_digest(self):
         self.assertEqual(prepare.digest(ROOT / 'patches' / build.AC4_PATCH), build.AC4_PATCH_SHA256)
+
+    def test_qq_limiter_patch_digest(self):
+        path = ROOT / 'patches' / build.QQ_LIMITER_PATCH
+        self.assertEqual(prepare.digest(path), build.QQ_LIMITER_PATCH_SHA256)
 
     def test_r29_patch_order_and_digests(self):
         baseline = json.loads((build.R29_DIR / 'upstream.json').read_text())

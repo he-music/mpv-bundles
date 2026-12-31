@@ -161,12 +161,31 @@ def validate_dependencies(directory, system):
     return result
 
 
+def room80_sources():
+    return json.loads((ROOT / 'patches/room80/sources.lock.json').read_text())
+
+
+def room80_enabled(target=None):
+    if os.environ.get('HE_MPV_ROOM80') != '1':
+        return False
+    if os.environ.get('HE_MPV_MVERB') != '1' or (target and not target.startswith('darwin/')):
+        raise ValueError('HE_MPV_ROOM80=1 requires the local macOS GPLv3 profile (HE_MPV_MVERB=1)')
+    return True
+
+
 def recipe_digest():
     value = hashlib.sha256()
+    if os.environ.get('HE_MPV_MVERB') == '1':
+        value.update(b'HE_MPV_MVERB=1\n')
+    if room80_enabled():
+        value.update(b'HE_MPV_ROOM80=1\n')
     for file in (LOCK, Path(__file__), Path(__file__).with_name('smoke.py'), Path(__file__).with_name('build.py'), Path(__file__).with_name('audit_linux.py'), Path(__file__).with_name('pe.py'), Path(__file__).with_name('windows_runtime.py'), Path(__file__).with_name('windows-runtimes.lock.json'), ROOT / 'requirements-build.txt', ROOT / 'LICENSES.md', ROOT / 'LICENSE'):
         value.update(file.read_bytes())
     patch_dir = ROOT / 'patches'
-    names = sorted(file.relative_to(ROOT).as_posix() for file in patch_dir.rglob('*') if file.is_file())
+    names = sorted(file.relative_to(ROOT).as_posix() for file in patch_dir.rglob('*')
+                   if file.is_file() and (os.environ.get('HE_MPV_MVERB') == '1'
+                                          or patch_dir / 'mverb' not in file.parents)
+                   and (room80_enabled() or patch_dir / 'room80' not in file.parents))
     for name in names:
         value.update(name.encode())
         value.update((ROOT / name).read_bytes())
@@ -211,9 +230,16 @@ def replace_tree(source, destination):
     shutil.rmtree(backup, ignore_errors=True)
 
 
+def prepared_dir(cache):
+    if room80_enabled():
+        return Path(cache) / 'prepared-mverb-room80'
+    return Path(cache) / ('prepared-mverb' if os.environ.get('HE_MPV_MVERB') == '1' else 'prepared')
+
+
 def prepare(target, cache, offline=False, jobs=4, force=False):
     from build import source_build
-    destination = Path(cache) / 'prepared' / target.replace('/', '-') / 'mpv'
+    room80_enabled(target)
+    destination = prepared_dir(cache) / target.replace('/', '-') / 'mpv'
     if destination.exists() and not force: verify(destination, target); return destination
     destination.parent.mkdir(parents=True, exist_ok=True); started = recipe_digest()
     with tempfile.TemporaryDirectory(prefix='mpv-build-', dir=cache) as temporary:
@@ -238,7 +264,7 @@ def prepare(target, cache, offline=False, jobs=4, force=False):
 
 def universal(cache, offline=False, jobs=4, force=False):
     if sys.platform != 'darwin': raise ValueError('Universal build requires macOS')
-    halves = [prepare('darwin/' + arch, cache, offline, jobs, force) for arch in ('arm64', 'amd64')]; destination = Path(cache) / 'prepared/darwin-universal/mpv'
+    halves = [prepare('darwin/' + arch, cache, offline, jobs, force) for arch in ('arm64', 'amd64')]; destination = prepared_dir(cache) / 'darwin-universal/mpv'
     if destination.exists() and not force: verify(destination, 'darwin/universal'); return destination
     with tempfile.TemporaryDirectory(prefix='mpv-universal-', dir=cache) as temporary:
         output = Path(temporary) / 'mpv'; shutil.copytree(halves[0], output); (output / 'manifest.json').unlink(); (output / 'validation.json').unlink(missing_ok=True)
@@ -264,12 +290,15 @@ def universal(cache, offline=False, jobs=4, force=False):
 
 def main():
     parser = argparse.ArgumentParser(); parser.add_argument('--target', choices=sorted(TARGETS), default='darwin/universal' if sys.platform == 'darwin' else '/'.join(host())); parser.add_argument('--cache', type=Path, default=ROOT / 'build/mpv-cache'); parser.add_argument('--offline', action='store_true', default=os.environ.get('MPV_OFFLINE') == '1'); parser.add_argument('--fetch-only', action='store_true'); parser.add_argument('--check', action='store_true'); parser.add_argument('--force', action='store_true'); parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8)); args = parser.parse_args(); args.cache.mkdir(parents=True, exist_ok=True)
+    room80 = room80_enabled(args.target)
     if args.fetch_only:
         for entry in json.loads(LOCK.read_text())['sources'].values(): fetch(entry, args.cache, args.offline)
+        if room80:
+            for entry in room80_sources().values(): fetch(entry, args.cache, args.offline)
         if args.target.startswith('windows/'):
             policy = json.loads(Path(__file__).with_name('windows-runtimes.lock.json').read_text())
             for entry in policy['sources'].values(): fetch(entry, args.cache, args.offline)
-    elif args.check: verify(args.cache / 'prepared' / args.target.replace('/', '-') / 'mpv', args.target)
+    elif args.check: verify(prepared_dir(args.cache) / args.target.replace('/', '-') / 'mpv', args.target)
     else: print(universal(args.cache, args.offline, args.jobs, args.force) if args.target == 'darwin/universal' else prepare(args.target, args.cache, args.offline, args.jobs, args.force))
 
 if __name__ == '__main__':

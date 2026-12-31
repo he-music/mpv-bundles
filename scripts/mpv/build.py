@@ -12,7 +12,42 @@ import prepare as p
 
 AC4_PATCH = 'ffmpeg-9.1-ac4-experimental-decoder.patch'
 AC4_PATCH_SHA256 = '352fe448308552fd1becde00c02bedcf0cdd0bd4aa69be2786bbe2723d355997'
+QQ_LIMITER_PATCH = 'ffmpeg-9.1-qq-limiter.patch'
+QQ_LIMITER_PATCH_SHA256 = '1cb6f77b2294952743362b241af8fa34870c7ff25a8a80f6dd6d8ecba7e9f8ce'
+QQ_LIMITER_VERSION = 'he-qq-limiter-v1'
+QQ_AMBIENCE_VERSION = 'he-qq-ambience-v1'
 R29_DIR = p.ROOT / 'patches/r29'
+AMBIENCE_DIR = p.ROOT / 'patches/ambience'
+MVERB_DIR = p.ROOT / 'patches/mverb'
+MVERB_VERSION = 'he-mverb-v1'
+ROOM80_DIR = p.ROOT / 'patches/room80'
+ROOM80_VERSION = 'he-qq-room80-v1'
+
+
+def register_audio_filter(ffmpeg, name, objects):
+    libavfilter = ffmpeg / 'libavfilter'
+    for filename, anchor, entry in (
+        ('allfilters.c', 'extern const FFFilter ff_af_haas;', f'extern const FFFilter ff_af_{name};'),
+        ('Makefile', 'OBJS-$(CONFIG_HAAS_FILTER)                   += af_haas.o',
+         f'{f"OBJS-$(CONFIG_{name.upper()}_FILTER)":<43}+= {objects}'),
+    ):
+        path = libavfilter / filename
+        source = path.read_text(encoding='utf-8')
+        if source.count(anchor) != 1 or entry in source:
+            raise ValueError(f'Unexpected FFmpeg {name} insertion point in {filename}')
+        path.write_text(source.replace(anchor, anchor + '\n' + entry), encoding='utf-8')
+
+
+def install_mverb_filter(ffmpeg):
+    libavfilter = ffmpeg / 'libavfilter'
+    for name in ('MVerb.h', 'af_hemverb.c', 'hemverb_bridge.cpp', 'hemverb_bridge.h'):
+        shutil.copyfile(MVERB_DIR / name, libavfilter / name)
+    register_audio_filter(ffmpeg, 'hemverb', 'af_hemverb.o hemverb_bridge.o')
+
+
+def install_ambience_filter(ffmpeg):
+    shutil.copyfile(AMBIENCE_DIR / 'af_heqqambience.c', ffmpeg / 'libavfilter/af_heqqambience.c')
+    register_audio_filter(ffmpeg, 'heqqambience', 'af_heqqambience.o')
 
 
 def apply_r29_patches(sources):
@@ -30,6 +65,11 @@ def apply_source_patches(sources):
     if p.digest(patch) != AC4_PATCH_SHA256:
         raise ValueError('Unexpected AC-4 patch digest')
     p.apply_archive_patch(sources['ffmpeg'], patch)
+    patch = p.ROOT / 'patches' / QQ_LIMITER_PATCH
+    if p.digest(patch) != QQ_LIMITER_PATCH_SHA256:
+        raise ValueError('Unexpected QQ Limiter patch digest')
+    p.apply_archive_patch(sources['ffmpeg'], patch)
+    install_ambience_filter(sources['ffmpeg'])
     return apply_r29_patches(sources)
 
 # FFmpeg names compressed DSDIFF audio decoder dst; keep this explicit regression contract.
@@ -50,7 +90,7 @@ AUDIO_FILTERS = (
     'aresample,arnndn,asetrate,asoftclip,asplit,asubboost,asubcut,asupercut,asuperpass,asuperstop,'
     'atempo,atilt,bandpass,bandreject,bass,biquad,channelmap,chorus,compand,'
     'compensationdelay,crossfeed,crystalizer,dcshift,deesser,dialoguenhance,drmeter,'
-    'dynaudnorm,earwax,ebur128,equalizer,extrastereo,firequalizer,flanger,haas,hdcd,headphone,highpass,'
+    'dynaudnorm,earwax,ebur128,equalizer,extrastereo,firequalizer,flanger,haas,hdcd,headphone,heqqambience,highpass,'
     'highshelf,loudnorm,lowpass,lowshelf,mcompand,pan,silenceremove,speechnorm,stereotools,'
     'stereowiden,superequalizer,surround,tiltshelf,treble,tremolo,vibrato,virtualbass,volume'
 ).split(',')
@@ -80,20 +120,29 @@ def apply_coreaudio_fix(source):
     file.write_text(text.replace(before, after), encoding='utf-8')
 
 
-def ffmpeg_options(prefix, cflags, ldflags, system):
+def ffmpeg_options(prefix, cflags, ldflags, system, *, mverb=False, room80=False):
+    filters = (*AUDIO_FILTERS, *(['hemverb'] if mverb else []), *(['heroom80'] if room80 else []))
+    version = '-'.join((QQ_LIMITER_VERSION, QQ_AMBIENCE_VERSION,
+                        *([MVERB_VERSION] if mverb else []), *([ROOM80_VERSION] if room80 else [])))
     protocols = BASE_PROTOCOLS + (['https', 'tls'] if system in ('darwin', 'ios', 'android') else [])
     options = [
         f'--prefix={prefix}', f'--libdir={prefix / "lib"}', '--enable-static', '--disable-shared',
-        '--enable-pic', '--disable-autodetect', '--disable-gpl', '--disable-nonfree',
+        '--enable-pic', '--disable-autodetect', '--enable-gpl' if mverb else '--disable-gpl', '--disable-nonfree',
         '--disable-programs', '--disable-doc', '--disable-debug', '--enable-network',
         '--disable-avdevice', '--disable-encoders', '--disable-muxers', '--disable-hwaccels',
         '--disable-videotoolbox', '--disable-audiotoolbox', '--disable-x86asm',
         '--disable-v4l2-m2m', '--disable-vaapi', '--disable-vdpau', '--disable-vulkan',
         '--disable-decoders', '--enable-decoder=' + ','.join(AUDIO_DECODERS), '--enable-demuxers',
         '--disable-protocols', '--enable-protocol=' + ','.join(protocols),
-        '--disable-filters', '--enable-filter=' + ','.join(AUDIO_FILTERS),
+        '--disable-filters', '--enable-filter=' + ','.join(filters),
         '--extra-cflags=' + cflags, '--extra-ldflags=' + ldflags,
+        '--extra-version=' + version,
     ]
+    if mverb:
+        options += ['--enable-version3',
+                    '--extra-cxxflags=' + cflags,
+                    '--extra-libs=' + ('-lheroom80 ' if room80 else '') +
+                    ('-lc++' if system in ('darwin', 'windows') else '-lstdc++')]
     if system == 'darwin':
         options += ['--enable-securetransport', '--enable-libxml2', '--enable-small', '--enable-lto=thin']
     elif system == 'ios':
@@ -103,7 +152,7 @@ def ffmpeg_options(prefix, cflags, ldflags, system):
     return options
 
 
-def validate_ffmpeg_config(source, system):
+def validate_ffmpeg_config(source, system, *, mverb=False, room80=False):
     config = (source / 'config.h').read_text(encoding='utf-8')
     config += '\n' + (source / 'config_components.h').read_text(encoding='utf-8')
     defines = dict(re.findall(r'^#define CONFIG_(\w+) ([01])$', config, re.M))
@@ -111,6 +160,10 @@ def validate_ffmpeg_config(source, system):
     required.update({f'{name.upper()}_FILTER': '1' for name in AUDIO_FILTERS})
     required.update({f'{name.upper()}_PROTOCOL': '1' for name in BASE_PROTOCOLS})
     required.update(IFF_DEMUXER='1', HLS_DEMUXER='1', GPL='0', NONFREE='0')
+    if mverb:
+        required.update(GPL='1', GPLV3='1', HEMVERB_FILTER='1')
+    if room80:
+        required.update(HEROOM80_FILTER='1')
     network = '1' if system in ('darwin', 'ios', 'android') else '0'
     required.update(HTTPS_PROTOCOL=network, TLS_PROTOCOL=network, DASH_DEMUXER=network)
     if system in ('darwin', 'ios'):
@@ -166,7 +219,7 @@ def validate_darwin_mpv_compiler_options(build_dir):
             raise ValueError(f'Darwin libmpv compile command lacks effective -Os or ThinLTO: {entry["file"]}')
 
 
-def materials(output, sources, archives, lock):
+def materials(output, sources, archives, lock, *, mverb=False, room80=False):
     for name, source in sources.items():
         folder = output / 'licenses' / name; folder.mkdir(parents=True)
         for relative in lock['sources'][name]['licenses']: shutil.copy2(source / relative, folder / Path(relative).name)
@@ -180,7 +233,15 @@ def materials(output, sources, archives, lock):
     shutil.copy2(p.ROOT / 'LICENSE', output / 'rebuild/LICENSE')
     patches = output / 'rebuild/patches'; patches.mkdir()
     shutil.copy2(p.ROOT / 'patches' / AC4_PATCH, patches / AC4_PATCH)
+    shutil.copy2(p.ROOT / 'patches' / QQ_LIMITER_PATCH, patches / QQ_LIMITER_PATCH)
     shutil.copytree(R29_DIR, patches / R29_DIR.name)
+    shutil.copytree(AMBIENCE_DIR, patches / AMBIENCE_DIR.name)
+    if mverb:
+        shutil.copytree(MVERB_DIR, patches / MVERB_DIR.name)
+    if room80:
+        shutil.copytree(ROOM80_DIR, patches / ROOM80_DIR.name)
+        shutil.copy2(MVERB_DIR / 'README.md', output / 'licenses/MVerb.md')
+        shutil.copy2(sources['ffmpeg'] / 'COPYING.GPLv3', output / 'licenses/MVerb-GPL-3.0.txt')
     shutil.copy2(R29_DIR / 'LICENSE', output / 'licenses/libmpv-scripts-BSD-3-Clause.txt')
     shutil.copy2(p.ROOT / 'LICENSES.md', output / 'licenses/NOTICES.md')
     if p.host()[0] == 'windows':
@@ -194,10 +255,37 @@ def materials(output, sources, archives, lock):
         shutil.copytree(notices, output / 'licenses/windows-toolchain')
 
 
+def install_room80_filter(ffmpeg, sources, prefix, work, env, jobs, execute):
+    resonance = sources['resonance']
+    p.apply_archive_patch(resonance, ROOM80_DIR / 'instance-phase.patch')
+    build = work / 'room80-build'
+    execute(['cmake', '-S', resonance, '-B', build, '-G', 'Ninja',
+             '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+             '-DBUILD_RESONANCE_AUDIO_API=ON', '-DCMAKE_POSITION_INDEPENDENT_CODE=ON',
+             '-DCMAKE_OSX_ARCHITECTURES=' + shlex.split(env['CC'])[-1],
+             '-DCMAKE_OSX_DEPLOYMENT_TARGET=' + env['MACOSX_DEPLOYMENT_TARGET'],
+             '-DCMAKE_OSX_SYSROOT=' + env['SDKROOT'],
+             '-DEIGEN3_DIR=' + str(sources['eigen']), '-DPFFFT_DIR=' + str(sources['pffft'])])
+    execute(['cmake', '--build', build, '--target', 'ResonanceAudioStatic', '-j', str(jobs)])
+    bridge = build / 'room80_bridge.o'
+    execute([*shlex.split(env['CXX']), *shlex.split(env['CXXFLAGS']), '-std=c++14', '-DEIGEN_MPL2_ONLY',
+             '-I', resonance, '-I', resonance / 'resonance_audio', '-I', sources['eigen'],
+             '-c', ROOM80_DIR / 'room80_bridge.cc', '-o', bridge])
+    execute(['xcrun', 'libtool', '-static', '-o', prefix / 'lib/libheroom80.a', bridge,
+             build / 'resonance_audio/libResonanceAudioStatic.a'])
+    shutil.copyfile(ROOM80_DIR / 'af_heroom80.c', ffmpeg / 'libavfilter/af_heroom80.c')
+    register_audio_filter(ffmpeg, 'heroom80', 'af_heroom80.o')
+
+
 def source_build(target, stage, cache, lock, offline, jobs):
     check_native(target, lock)
     system, arch = target.split('/')
+    room80 = p.room80_enabled(target)
+    if room80:
+        lock = {**lock, 'sources': {**lock['sources'], **p.room80_sources()}}
     tools = ['meson', 'ninja', 'make'] + (['clang', 'clang++', 'llvm-ar', 'llvm-strip', 'bash', 'cygpath'] if system == 'windows' else ['cc', 'c++'])
+    if room80:
+        tools.append('cmake')
     for tool in tools:
         if not shutil.which(tool): raise ValueError(f'Missing build tool: {tool}')
     archives = {name: p.fetch(entry, cache, offline) for name, entry in lock['sources'].items()}
@@ -252,16 +340,23 @@ def source_build(target, stage, cache, lock, offline, jobs):
         darwin_sdk_libxml2(sdk, prefix / 'lib/pkgconfig/libxml-2.0.pc')
         ffmpeg_cross += ['--pkg-config=' + env['PKG_CONFIG']]
     ffmpeg = sources['ffmpeg']
-    execute([ffmpeg / 'configure', *ffmpeg_options(prefix, env['CFLAGS'], env['LDFLAGS'], system), *ffmpeg_cross], ffmpeg)
-    validate_ffmpeg_config(ffmpeg, system)
+    mverb = os.environ.get('HE_MPV_MVERB') == '1'
+    if mverb:
+        install_mverb_filter(ffmpeg)
+    if room80:
+        install_room80_filter(ffmpeg, sources, prefix, work, env, jobs, execute)
+    execute([ffmpeg / 'configure', *ffmpeg_options(prefix, env['CFLAGS'], env['LDFLAGS'], system, mverb=mverb, room80=room80), *ffmpeg_cross], ffmpeg)
+    validate_ffmpeg_config(ffmpeg, system, mverb=mverb, room80=room80)
     execute(['make', f'-j{jobs}'], ffmpeg); execute(['make', 'install'], ffmpeg)
+    if room80:
+        env['LDFLAGS'] += ' -lheroom80'
     env['LDFLAGS'] += ' -lc++' if system in ('darwin', 'windows') else ' -lstdc++'
     if system == 'windows':
         link_map = stage / 'mpv-link.map'
         env['LDFLAGS'] += f' -Wl,-Map,"{link_map.as_posix()}"'
         env['LDFLAGS'] += f' -Wl,--reproduce="{link_map.with_suffix(".repro.tar").as_posix()}"'
     adjustments = []
-    mpv_options = ['--default-library=shared', '-Dgpl=false', '-Dcplayer=false', '-Dlibmpv=true', '-Dbuild-date=false', '-Dlua=lua52', '-Dgl=disabled', '-Dmanpage-build=disabled'] + (['-Dcoreaudio=enabled'] if system == 'darwin' else ['-Dwasapi=enabled', '-Dwin32-threads=enabled'] if system == 'windows' else ['-Dpulse=enabled'])
+    mpv_options = ['--default-library=shared', '-Dgpl=' + str(mverb).lower(), '-Dcplayer=false', '-Dlibmpv=true', '-Dbuild-date=false', '-Dlua=lua52', '-Dgl=disabled', '-Dmanpage-build=disabled'] + (['-Dcoreaudio=enabled'] if system == 'darwin' else ['-Dwasapi=enabled', '-Dwin32-threads=enabled'] if system == 'windows' else ['-Dpulse=enabled'])
     if system == 'darwin':
         mpv = sources['mpv']
         apply_coreaudio_fix(mpv)
@@ -300,7 +395,7 @@ def source_build(target, stage, cache, lock, offline, jobs):
                 runtime_dlls.append({'name': dependency, 'source': str(source), 'sha256': p.digest(source)})
                 pending.append(output / dependency)
         p.atomic_json(output / 'runtime-dlls.json', runtime_dlls)
-    materials(output, sources, archives, lock); config_dir = output / 'build-config'; config_dir.mkdir()
+    materials(output, sources, archives, lock, mverb=mverb, room80=room80); config_dir = output / 'build-config'; config_dir.mkdir()
     for name in ('freetype', 'fribidi', 'harfbuzz', 'libass', 'libplacebo', 'mpv'):
         folder = config_dir / name; folder.mkdir(); shutil.copy2(work / (name + '-build') / 'meson-info/intro-buildoptions.json', folder / 'options.json'); shutil.copy2(work / (name + '-build') / 'meson-logs/meson-log.txt', folder / 'meson-log.txt')
     toolchain = {'compiler': p.run(['clang' if system == 'windows' else 'cc', '--version'], capture=True), 'python': sys.version}
@@ -320,4 +415,4 @@ def source_build(target, stage, cache, lock, offline, jobs):
     if system == 'linux':
         from audit_linux import audit
         p.atomic_json(output / 'linux-audit.json', audit(output, target, lock['linuxGlibcBaseline']))
-    return output, {'kind': 'source', 'audioOnly': True, 'scripts': 'supported; automatic loading disabled by consumers', 'dstDecoder': True, 'runtimeArchitecture': arch, 'correspondingSourceStatus': 'pending-toolchain-runtime-review' if system == 'windows' else 'project-fixed-sources', **runtime_details, 'linuxBuildImage': lock['linuxBuildImage'] if system == 'linux' else None}
+    return output, {'kind': 'source', 'audioOnly': True, 'scripts': 'supported; automatic loading disabled by consumers', 'dstDecoder': True, 'mverb': mverb, 'runtimeArchitecture': arch, 'correspondingSourceStatus': 'pending-toolchain-runtime-review' if system == 'windows' else 'project-fixed-sources', **runtime_details, 'linuxBuildImage': lock['linuxBuildImage'] if system == 'linux' else None}

@@ -1,0 +1,60 @@
+Add opt-in QQ-compatible gain/slope cutoffs and ring rounding to alimiter.
+Without qq_mode, upstream behavior is unchanged.
+
+--- a/libavfilter/af_alimiter.c
++++ b/libavfilter/af_alimiter.c
+@@ -66,6 +66,7 @@
+     int64_t next_in_pts;
+     int64_t next_out_pts;
+     int latency;
++    int qq_mode;
+ 
+     AVFifo *fifo;
+ 
+@@ -89,6 +90,7 @@
+     { "asc_level", "set asc level",    OFFSET(asc_coeff),    AV_OPT_TYPE_DOUBLE, {.dbl=0.5},    0,    1, AF },
+     { "level",     "auto level",       OFFSET(auto_level),   AV_OPT_TYPE_BOOL,   {.i64=1},      0,    1, AF },
+     { "latency",   "compensate delay", OFFSET(latency),      AV_OPT_TYPE_BOOL,   {.i64=0},      0,    1, AF },
++    { "qq_mode",   "match QQ Limiter gain thresholds", OFFSET(qq_mode), AV_OPT_TYPE_BOOL, {.i64=0}, 0, 1, A },
+     { NULL }
+ };
+ 
+@@ -135,6 +137,8 @@
+     const double release = s->release / 1000.;
+     const double asc_coeff = pow(0.5, s->asc_coeff - 0.5) * 2 * -1;
+     const double limit = s->limit;
++    const double gain_floor = s->qq_mode ? 1e-6 : 1e-13;
++    const double slope_floor = s->qq_mode ? 1e-6 : 1e-14;
+     double *nextdelta = s->nextdelta;
+     double level = s->auto_level ? 1 / limit : 1;
+     const double level_out = s->level_out;
+@@ -274,14 +278,14 @@
+         }
+ 
+         if (s->att <= 0.) {
+-            s->att = 0.0000000000001;
+-            s->delta = (1.0 - s->att) / (inlink->sample_rate * release);
++            s->att = gain_floor;
++            s->delta = (s->qq_mode ? 1.0 : 1.0 - s->att) / (inlink->sample_rate * release);
+         }
+ 
+-        if (s->att != 1. && (1. - s->att) < 0.0000000000001)
++        if (s->att != 1. && (1. - s->att) < gain_floor)
+             s->att = 1.;
+ 
+-        if (s->delta != 0. && fabs(s->delta) < 0.00000000000001)
++        if (s->delta != 0. && fabs(s->delta) < slope_floor)
+             s->delta = 0.;
+ 
+         for (c = 0; c < channels; c++)
+@@ -373,6 +377,10 @@
+ 
+     memset(s->nextpos, -1, obuffer_size * sizeof(*s->nextpos));
+     s->buffer_size = inlink->sample_rate * (s->attack / 1000.) * inlink->ch_layout.nb_channels;
++    if (s->qq_mode) {
++        const float frames = (float)(s->attack / 1000.) * inlink->sample_rate;
++        s->buffer_size = FFMAX(1, (int)frames) * inlink->ch_layout.nb_channels;
++    }
+     s->buffer_size -= s->buffer_size % inlink->ch_layout.nb_channels;
+     if (s->latency)
+         s->in_trim = s->out_pad = s->buffer_size / inlink->ch_layout.nb_channels - 1;
